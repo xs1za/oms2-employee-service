@@ -24,7 +24,7 @@ OMS2 работает на Django и не предоставляет FastAPI Swa
 - GET и POST /api/v1/people/{personId}/addresses; POST .../set-primary
 - Документы, идентификаторы, смена юридического имени и merge доступны под /api/v1/people/{personId}/...
 
-API проверяет Bearer token через OMS1 /auth/verify. Admin routes требуют роль administrator; service callers используют scope employees.
+API проверяет Bearer token через OMS1 /auth/verify. Чтение Person, профиля и адресов доступно ролям `manager`, `supervisor` и `administrator`; изменения, документы, идентификаторы, merge, смена имени и периоды работы требуют роль `administrator`. Service callers используют JWT со scope `employees` для чтения.
 
 ## Kafka
 

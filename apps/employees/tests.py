@@ -4,7 +4,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from cryptography.fernet import Fernet
-from django.test import Client, TestCase, override_settings
+from django.test import Client, SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 
 from apps.employees.models import (
@@ -21,6 +21,7 @@ from apps.employees.models import (
     PersonMerge,
     PersonNameHistory,
 )
+from apps.employees.auth import READ_ROLES, authorize
 from apps.employees.operations_consumer import process_event
 from apps.employees.privacy import normalize_document_number
 
@@ -632,3 +633,47 @@ class DocumentNormalizationTest(TestCase):
         self.assertEqual(normalize_document_number("snils", "RU", "112-233-445 95"), SNILS)
         with self.assertRaises(Exception):
             normalize_document_number("inn", "RU", "500100732250")
+
+class AuthorizeRoleTest(SimpleTestCase):
+    def call_authorize(self, principal, **kwargs):
+        with patch("apps.employees.auth.verified_principal", return_value=(principal, None)):
+            return authorize(None, **kwargs)
+
+    def test_manager_can_read(self):
+        principal, error = self.call_authorize(
+            {"type": "user", "roles": ["manager"], "scopes": []},
+            roles=READ_ROLES,
+        )
+        self.assertIsNone(error)
+        self.assertEqual(principal["roles"], ["manager"])
+
+    def test_supervisor_can_read(self):
+        _, error = self.call_authorize(
+            {"type": "user", "roles": ["supervisor"], "scopes": []},
+            roles=READ_ROLES,
+        )
+        self.assertIsNone(error)
+
+    def test_manager_cannot_mutate(self):
+        _, error = self.call_authorize(
+            {"type": "user", "roles": ["manager"], "scopes": []},
+            administrator=True,
+        )
+        self.assertIsNotNone(error)
+        self.assertEqual(error.status_code, 403)
+        self.assertEqual(json.loads(error.content)["detail"]["code"], "administrator_required")
+
+    def test_service_with_employees_scope_can_read(self):
+        _, error = self.call_authorize(
+            {"type": "service", "roles": [], "scopes": ["employees"]},
+            roles=READ_ROLES,
+        )
+        self.assertIsNone(error)
+
+    def test_service_cannot_mutate(self):
+        _, error = self.call_authorize(
+            {"type": "service", "roles": [], "scopes": ["employees"]},
+            administrator=True,
+        )
+        self.assertIsNotNone(error)
+        self.assertEqual(error.status_code, 403)

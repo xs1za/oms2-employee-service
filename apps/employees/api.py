@@ -13,7 +13,7 @@ from django.http import HttpRequest, JsonResponse
 from django.utils import timezone as django_timezone
 from django.views.decorators.csrf import csrf_exempt
 
-from apps.employees.auth import authorize
+from apps.employees.auth import READ_ROLES, authorize
 from apps.employees.events import enqueue_identity_changed, enqueue_performer_profile_changed
 from apps.employees.funnel import recompute_funnel_stage
 from apps.employees.models import (
@@ -279,7 +279,7 @@ def _possible_duplicate_candidates(
 
 @api_endpoint
 def create_person(request: HttpRequest) -> JsonResponse:
-    principal, error = authorize(request, scope="employees")
+    principal, error = authorize(request, administrator=True)
     if error:
         return error
     payload = _body(request)
@@ -508,7 +508,7 @@ def performer_profile(request: HttpRequest, person_id: int) -> JsonResponse:
 
 
 def _get_performer_profile(request: HttpRequest, person_id: int) -> JsonResponse:
-    _, error = authorize(request, scope="employees")
+    _, error = authorize(request, roles=READ_ROLES)
     if error:
         return error
     try:
@@ -524,7 +524,7 @@ def _get_performer_profile(request: HttpRequest, person_id: int) -> JsonResponse
 
 
 def _put_performer_profile(request: HttpRequest, person_id: int) -> JsonResponse:
-    principal, error = authorize(request, scope="employees")
+    principal, error = authorize(request, administrator=True)
     if error:
         return error
     payload = _body(request)
@@ -781,7 +781,7 @@ def _coordinates(payload: dict) -> tuple[float | None, float | None]:
 @api_endpoint
 def person_addresses(request: HttpRequest, person_id: int) -> JsonResponse:
     if request.method == "GET":
-        _, error = authorize(request, scope="employees")
+        _, error = authorize(request, roles=READ_ROLES)
         if error:
             return error
         person = _person_or_404(person_id)
@@ -798,7 +798,7 @@ def person_addresses(request: HttpRequest, person_id: int) -> JsonResponse:
 
 
 def _create_person_address(request: HttpRequest, person_id: int) -> JsonResponse:
-    _, error = authorize(request, scope="employees")
+    _, error = authorize(request, administrator=True)
     if error:
         return error
     payload = _body(request)
@@ -876,7 +876,7 @@ def _create_person_address(request: HttpRequest, person_id: int) -> JsonResponse
 
 @api_endpoint
 def set_primary_address(request: HttpRequest, person_id: int, address_id: int) -> JsonResponse:
-    _, error = authorize(request, scope="employees")
+    _, error = authorize(request, administrator=True)
     if error:
         return error
     payload = _body(request)
@@ -1075,7 +1075,7 @@ def _document_verification_response(document: PersonDocument, principal: dict) -
 
 @api_endpoint
 def create_person_identifier(request: HttpRequest, person_id: int) -> JsonResponse:
-    _, error = authorize(request, scope="employees")
+    _, error = authorize(request, administrator=True)
     if error:
         return error
     payload = _body(request)

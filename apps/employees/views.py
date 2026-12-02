@@ -4,7 +4,8 @@ from django.http import HttpRequest, HttpResponseBadRequest, JsonResponse
 from django.shortcuts import get_object_or_404, render
 from django.views.decorators.csrf import csrf_exempt
 
-from apps.employees.api import authorize, _error
+from apps.employees.api import _error
+from apps.employees.auth import READ_ROLES, authorize
 from apps.employees.events import enqueue_identity_changed
 from apps.employees.models import Address, Person, PersonAddress, PersonNameHistory
 
@@ -18,7 +19,7 @@ def about_page(request: HttpRequest):
 
 
 def employees_page(request: HttpRequest):
-    _, error = authorize(request, administrator=True)
+    _, error = authorize(request, roles=READ_ROLES)
     if error:
         return error
     return render(request, "employees.html", context={"data": Person.objects.all()})
@@ -77,16 +78,17 @@ def _legacy_person_payload(request: HttpRequest) -> dict:
 
 @csrf_exempt
 def employees_api(request: HttpRequest):
-    principal, error = authorize(request, scope="employees")
-    if error:
-        return error
     if request.method == "GET":
-        if principal.get("type") == "user" and "administrator" not in set(principal.get("roles") or []):
-            return _error(403, "administrator_required", "Administrator role is required to read employee PII")
+        _, error = authorize(request, roles=READ_ROLES)
+        if error:
+            return error
         people = Person.objects.filter(merged_into__isnull=True)
         return JsonResponse({"items": [serialize_employee(person) for person in people]})
 
     if request.method == "POST":
+        principal, error = authorize(request, administrator=True)
+        if error:
+            return error
         try:
             payload = _legacy_person_payload(request)
             surname = payload.get("surname", "")
@@ -124,11 +126,9 @@ def employees_api(request: HttpRequest):
 
 
 def employee_detail_api(request: HttpRequest, employee_id: int):
-    principal, error = authorize(request, scope="employees")
+    _, error = authorize(request, roles=READ_ROLES)
     if error:
         return error
-    if principal.get("type") == "user" and "administrator" not in set(principal.get("roles") or []):
-        return _error(403, "administrator_required", "Administrator role is required to read employee PII")
     person = get_object_or_404(Person, id=employee_id)
     if person.merged_into_id:
         person = person.merged_into
