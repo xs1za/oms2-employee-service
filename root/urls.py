@@ -19,7 +19,7 @@ from apps.employees.api import (
     verify_person_document,
     verify_person_identifier,
 )
-from apps.employees.views import about_page, employee_detail_api, employees_api, employees_page, index_page
+from apps.employees.views import about_page, employees_page, index_page
 from apps.healthcheck.views import health, live, ready
 
 urlpatterns = [
@@ -30,8 +30,6 @@ urlpatterns = [
     path("", index_page),
     path("about/", about_page),
     path("employees/", employees_page),
-    path("api/employees/", employees_api),
-    path("api/employees/<int:employee_id>/", employee_detail_api),
     path("api/v1/people", create_person),
     path("api/v1/people/<int:person_id>/performer-profile", performer_profile),
     path("api/v1/people/<int:person_id>/performer-profile/engagement-type/verify", verify_engagement_type),
