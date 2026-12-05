@@ -1,0 +1,2205 @@
+openapi: 3.1.0
+info:
+  title: OMS2 People API
+  version: 1.0.0
+  description: Owned OMS2 fragment of the public OMS API contract. It covers People, Work Periods and nested People resources on public /v1 paths. The platform bundle builder assigns servers and combines this fragment with other owners.
+tags:
+- name: People
+  description: Canonical Person, performer profile and work periods.
+- name: Addresses
+  description: Person registration and work search addresses.
+- name: Documents
+  description: Identity documents and passport replacement.
+- name: Identifiers
+  description: INN and SNILS identifiers.
+paths:
+  /v1/people:
+    post:
+      operationId: oms2CreatePerson
+      summary: OMS2 create canonical Person
+      description: 'Создаёт Person в статусе provisional и ставит событие people.identity.changed в outbox. Ответ содержит возможных дублей по нормализованному имени и контактам; автоматическое объединение выполняется только по подтверждённому INN/SNILS.
+
+
+        Access: administrator role only.'
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: UUID ключа идемпотентности; повтор с тем же ключом возвращает сохранённый ответ
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PersonCreate'
+            example:
+              surname: Иванов
+              firstname: Иван
+              patronymic: Иванович
+              gender: M
+              contacts:
+              - type: phone
+                value: '+79161234567'
+                is_primary: true
+      responses:
+        '201':
+          description: Person создан
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PersonCreated'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-required-roles:
+      - administrator
+      tags:
+      - People
+      x-oms-owner: OMS2
+      x-oms-plane: public
+      x-oms-api-family: people
+  /v1/people/{personId}/performer-profile:
+    put:
+      operationId: oms2UpsertPerformerProfile
+      summary: OMS2 create or update performer profile
+      description: 'Создаёт или обновляет профиль исполнителя. При создании профиль получает engagement_type_validation_status=pending и стадию PERFORMER_PROFILE. При смене типа оформления подтверждение сбрасывается и создаётся запись аудита. Стадию воронки и счётчик смен клиент передавать не может.
+
+
+        Access: administrator role only.'
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: UUID ключа идемпотентности; повтор с тем же ключом возвращает сохранённый ответ
+      - name: personId
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[0-9]+$
+        description: person_id OMS2
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PerformerProfileUpdate'
+            example:
+              profile_status: active
+              engagement_type: self_employed
+              medical_book_status: non_food
+              change_reason: Регистрация исполнителя
+      responses:
+        '200':
+          description: Профиль обновлён
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PerformerProfile'
+              example:
+                person_id: '1042'
+                display_name: Анна Сергеевна Иванова
+                profile_status: active
+                engagement_type: self_employed
+                engagement_type_validation_status: pending
+                engagement_type_selected_at: '2026-11-01T09:00:00Z'
+                engagement_type_validated_at: null
+                engagement_type_validated_by_user_id: null
+                engagement_type_rejection_reason: null
+                medical_book_status: non_food
+                funnel_stage: PERFORMER_PROFILE
+                funnel_stage_changed_at: '2026-11-01T09:00:00Z'
+                completed_shifts_count: 0
+                first_booked_at: null
+                first_shift_completed_at: null
+                fifth_shift_completed_at: null
+                work_periods: []
+                addresses: []
+                documents: []
+                identifiers: []
+                updated_at: '2026-11-01T09:00:00Z'
+        '201':
+          description: Профиль создан
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PerformerProfile'
+              example:
+                person_id: '1042'
+                display_name: Анна Сергеевна Иванова
+                profile_status: active
+                engagement_type: self_employed
+                engagement_type_validation_status: pending
+                engagement_type_selected_at: '2026-11-01T09:00:00Z'
+                engagement_type_validated_at: null
+                engagement_type_validated_by_user_id: null
+                engagement_type_rejection_reason: null
+                medical_book_status: non_food
+                funnel_stage: PERFORMER_PROFILE
+                funnel_stage_changed_at: '2026-11-01T09:00:00Z'
+                completed_shifts_count: 0
+                first_booked_at: null
+                first_shift_completed_at: null
+                fifth_shift_completed_at: null
+                work_periods: []
+                addresses: []
+                documents: []
+                identifiers: []
+                updated_at: '2026-11-01T09:00:00Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+          description: administrator_required, scope_required
+        '404':
+          description: person_not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: person_already_merged, engagement_type_rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: invalid_engagement_type, invalid_medical_book_status, validation_error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-required-roles:
+      - administrator
+      tags:
+      - People
+      x-oms-owner: OMS2
+      x-oms-plane: public
+      x-oms-api-family: people
+    get:
+      operationId: oms2GetPerformerProfile
+      summary: OMS2 get performer profile
+      description: 'Возвращает профиль, периоды работы, адреса, документы и идентификаторы без номеров и значений. Периоды отсортированы по starts_at; адреса — регистрация, приоритетный адрес поиска, остальные по created_at.
+
+
+        Access: manager, supervisor or administrator. A service token with scope employees is accepted.'
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: personId
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[0-9]+$
+        description: person_id OMS2
+      responses:
+        '200':
+          description: Профиль исполнителя
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PerformerProfile'
+              example:
+                person_id: '1042'
+                display_name: Анна Сергеевна Иванова
+                profile_status: active
+                engagement_type: self_employed
+                engagement_type_validation_status: pending
+                engagement_type_selected_at: '2026-11-01T09:00:00Z'
+                engagement_type_validated_at: null
+                engagement_type_validated_by_user_id: null
+                engagement_type_rejection_reason: null
+                medical_book_status: non_food
+                funnel_stage: PERFORMER_PROFILE
+                funnel_stage_changed_at: '2026-11-01T09:00:00Z'
+                completed_shifts_count: 0
+                first_booked_at: null
+                first_shift_completed_at: null
+                fifth_shift_completed_at: null
+                work_periods: []
+                addresses: []
+                documents: []
+                identifiers: []
+                updated_at: '2026-11-01T09:00:00Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+          description: administrator_required, scope_required
+        '404':
+          description: person_not_found, performer_profile_not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-required-roles:
+      - manager
+      - supervisor
+      - administrator
+      x-allowed-service-scopes:
+      - employees
+      tags:
+      - People
+      x-oms-owner: OMS2
+      x-oms-plane: public
+      x-oms-api-family: people
+  /v1/people/{personId}/performer-profile/engagement-type/verify:
+    post:
+      operationId: oms2VerifyEngagementType
+      summary: OMS2 verify or reject performer engagement type
+      description: 'Фиксирует решение менеджера по типу оформления. Повтор с тем же решением идемпотентен; повтор с другим решением возвращает 409 engagement_type_already_validated. После решения стадия воронки пересчитывается.
+
+
+        Access: administrator role only.'
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: UUID ключа идемпотентности; повтор с тем же ключом возвращает сохранённый ответ
+      - name: personId
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[0-9]+$
+        description: person_id OMS2
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EngagementTypeVerify'
+            example:
+              decision: verified
+              reason: Договор ГПХ проверен
+      responses:
+        '200':
+          description: Решение по типу оформления сохранено
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EngagementTypeVerification'
+              example:
+                person_id: '1042'
+                engagement_type: gph
+                engagement_type_validation_status: verified
+                engagement_type_validated_at: '2026-11-01T10:00:00Z'
+                engagement_type_validated_by_user_id: 7e1f3a20-8c5d-4b62-a0f4-9d3e2c1b0a55
+                engagement_type_rejection_reason: null
+                funnel_stage: PERFORMER_READY_NON_MEDICAL
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Нет активной роли administrator (administrator_required)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: person_not_found, performer_profile_not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: person_already_merged, engagement_type_already_validated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: engagement_type_not_selected, validation_error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-required-roles:
+      - administrator
+      tags:
+      - People
+      x-oms-owner: OMS2
+      x-oms-plane: public
+      x-oms-api-family: people
+  /v1/people/{personId}/work-periods:
+    post:
+      operationId: oms2CreatePerformerWorkPeriod
+      summary: OMS2 create performer work period
+      description: 'Создаёт период работы исполнителя. Тип оформления периода должен совпадать с типом профиля. У персоны не более одного активного периода. После создания стадия воронки пересчитывается.
+
+
+        Access: administrator role only.'
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: UUID ключа идемпотентности; повтор с тем же ключом возвращает сохранённый ответ
+      - name: personId
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[0-9]+$
+        description: person_id OMS2
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PerformerWorkPeriodCreate'
+            example:
+              starts_at: '2026-11-05T00:00:00Z'
+              engagement_type: self_employed
+              reason: Начало работы
+      responses:
+        '201':
+          description: Период работы создан
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PerformerWorkPeriod'
+              example:
+                work_period_id: '31'
+                person_id: '1042'
+                status: active
+                engagement_type: self_employed
+                starts_at: '2026-11-05T00:00:00Z'
+                ends_at: null
+                created_at: '2026-11-01T09:10:00Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Нет активной роли administrator (administrator_required)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: person_not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: person_already_merged, performer_profile_required, active_work_period_exists
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: engagement_type_mismatch, validation_error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-required-roles:
+      - administrator
+      tags:
+      - People
+      x-oms-owner: OMS2
+      x-oms-plane: public
+      x-oms-api-family: people
+  /v1/work-periods/{workPeriodId}/terminate:
+    post:
+      operationId: oms2TerminatePerformerWorkPeriod
+      summary: OMS2 terminate performer work period
+      description: 'Завершает период работы. Повтор с теми же значениями идемпотентен; повтор с другими значениями возвращает 409 work_period_conflict. После завершения стадия воронки пересчитывается.
+
+
+        Access: administrator role only.'
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: UUID ключа идемпотентности; повтор с тем же ключом возвращает сохранённый ответ
+      - name: workPeriodId
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[0-9]+$
+        description: Идентификатор периода работы
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PerformerWorkPeriodTerminate'
+            example:
+              effective_at: '2026-12-01T00:00:00Z'
+              reason: Завершение работы
+      responses:
+        '200':
+          description: Период работы завершён
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PerformerWorkPeriodTerminated'
+              example:
+                work_period_id: '31'
+                status: terminated
+                ends_at: '2026-12-01T00:00:00Z'
+                funnel_stage: PERFORMER_PROFILE
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Нет активной роли administrator (administrator_required)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: work_period_not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: work_period_conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: invalid_period, validation_error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-required-roles:
+      - administrator
+      tags:
+      - People
+      x-oms-owner: OMS2
+      x-oms-plane: public
+      x-oms-api-family: people
+  /v1/people/{personId}/addresses:
+    post:
+      operationId: oms2CreatePersonAddress
+      summary: OMS2 add person address
+      description: 'Добавляет адрес регистрации или адрес поиска подработки. У персоны один адрес регистрации. Первый адрес поиска подработки становится приоритетным автоматически. Второй адрес регистрации или второй приоритетный адрес отклоняется с 409.
+
+
+        Access: administrator role only.'
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: UUID ключа идемпотентности; повтор с тем же ключом возвращает сохранённый ответ
+      - name: personId
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[0-9]+$
+        description: person_id OMS2
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PersonAddressCreate'
+            example:
+              address_type: work_search
+              is_primary: true
+              country_code: RU
+              region: Москва
+              city: Москва
+              street: Тверская
+              house: '17'
+              flat: '12'
+              postal_code: '125009'
+              lat: 55.771216
+              lon: 37.57729
+      responses:
+        '201':
+          description: Адрес добавлен
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PersonAddress'
+              example:
+                person_address_id: '77'
+                person_id: '1042'
+                address_type: work_search
+                is_primary: true
+                country_code: RU
+                region: Москва
+                city: Москва
+                street: Тверская
+                house: '17'
+                block: null
+                flat: '12'
+                postal_code: '125009'
+                lat: 55.771216
+                lon: 37.57729
+                created_at: '2026-11-01T09:20:00Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+          description: administrator_required, scope_required
+        '404':
+          description: person_not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: person_already_merged, registration_address_exists, primary_work_address_exists
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: invalid_address_type, validation_error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-required-roles:
+      - administrator
+      tags:
+      - Addresses
+      x-oms-owner: OMS2
+      x-oms-plane: public
+      x-oms-api-family: people
+    get:
+      operationId: oms2ListPersonAddresses
+      summary: OMS2 list person addresses
+      description: 'Возвращает адреса персоны. Сортировка: адрес регистрации, приоритетный адрес поиска подработки, остальные по created_at.
+
+
+        Access: manager, supervisor or administrator. A service token with scope employees is accepted.'
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: personId
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[0-9]+$
+        description: person_id OMS2
+      responses:
+        '200':
+          description: Адреса персоны
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PersonAddress'
+              example:
+              - person_address_id: '77'
+                person_id: '1042'
+                address_type: work_search
+                is_primary: true
+                country_code: RU
+                region: Москва
+                city: Москва
+                street: Тверская
+                house: '17'
+                block: null
+                flat: '12'
+                postal_code: '125009'
+                lat: 55.771216
+                lon: 37.57729
+                created_at: '2026-11-01T09:20:00Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+          description: administrator_required, scope_required
+        '404':
+          description: person_not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-required-roles:
+      - manager
+      - supervisor
+      - administrator
+      x-allowed-service-scopes:
+      - employees
+      tags:
+      - Addresses
+      x-oms-owner: OMS2
+      x-oms-plane: public
+      x-oms-api-family: people
+  /v1/people/{personId}/addresses/{addressId}/set-primary:
+    post:
+      operationId: oms2SetPrimaryPersonAddress
+      summary: OMS2 set primary work search address
+      description: 'Переключает приоритетный адрес поиска подработки. При is_primary=true приоритет снимается с текущего адреса и устанавливается новому в одной транзакции. Адрес регистрации переключать нельзя.
+
+
+        Access: administrator role only.'
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: UUID ключа идемпотентности; повтор с тем же ключом возвращает сохранённый ответ
+      - name: personId
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[0-9]+$
+        description: person_id OMS2
+      - name: addressId
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[0-9]+$
+        description: Идентификатор адреса персоны
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PersonAddressSetPrimary'
+            example:
+              is_primary: true
+      responses:
+        '200':
+          description: Приоритетный адрес обновлён
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PersonAddress'
+              example:
+                person_address_id: '77'
+                person_id: '1042'
+                address_type: work_search
+                is_primary: true
+                country_code: RU
+                region: Москва
+                city: Москва
+                street: Тверская
+                house: '17'
+                block: null
+                flat: '12'
+                postal_code: '125009'
+                lat: 55.771216
+                lon: 37.57729
+                created_at: '2026-11-01T09:20:00Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+          description: administrator_required, scope_required
+        '404':
+          description: person_not_found, person_address_not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: person_already_merged, primary_work_address_exists
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: invalid_address_type, validation_error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-required-roles:
+      - administrator
+      tags:
+      - Addresses
+      x-oms-owner: OMS2
+      x-oms-plane: public
+      x-oms-api-family: people
+  /v1/people/{personId}/documents:
+    post:
+      operationId: oms2CreatePersonDocument
+      summary: OMS2 add person document
+      description: 'Добавляет паспорт или свидетельство о смене имени. Номер хранится зашифрованным, для точного поиска используется HMAC. Документ создаётся в статусе pending_verification. Требует роль administrator.
+
+
+        Access: administrator role only.'
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: UUID ключа идемпотентности; повтор с тем же ключом возвращает сохранённый ответ
+      - name: personId
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[0-9]+$
+        description: person_id OMS2
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DocumentCreate'
+            example:
+              document_type: passport
+              passport_kind: national
+              issuing_country_code: RU
+              document_number: 4510 123456
+              issued_at: '2020-05-14'
+              valid_from: '2020-05-14'
+              valid_to: '2030-05-14'
+              is_primary: true
+      responses:
+        '201':
+          description: Документ добавлен
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Document'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-required-roles:
+      - administrator
+      tags:
+      - Documents
+      x-oms-owner: OMS2
+      x-oms-plane: public
+      x-oms-api-family: people
+  /v1/people/{personId}/documents/{documentId}/verify:
+    post:
+      operationId: oms2VerifyPersonDocument
+      summary: OMS2 verify person document
+      description: 'Выносит решение по документу. Подтверждённый основной паспорт переводит Person в identity_status=verified. Совпадение паспорта с другим человеком требует ручного разбора (409 document_identity_conflict).
+
+
+        Access: administrator role only.'
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: UUID ключа идемпотентности; повтор с тем же ключом возвращает сохранённый ответ
+      - name: personId
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[0-9]+$
+        description: Идентификатор
+      - name: documentId
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[0-9]+$
+        description: Идентификатор
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DocumentVerify'
+            example:
+              decision: verified
+              reason: паспорт проверен
+      responses:
+        '200':
+          description: Решение сохранено
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentVerification'
+        '404':
+          description: person_document_not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: document_identity_conflict или document_not_verified
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-required-roles:
+      - administrator
+      tags:
+      - Documents
+      x-oms-owner: OMS2
+      x-oms-plane: public
+      x-oms-api-family: people
+  /v1/people/{personId}/documents/{documentId}/replace:
+    post:
+      operationId: oms2ReplacePersonDocument
+      summary: OMS2 replace passport
+      description: 'Помечает старый подтверждённый паспорт как replaced и переносит признак основного на новый документ. История не удаляется, авторство прежних действий не меняется.
+
+
+        Access: administrator role only.'
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: UUID ключа идемпотентности; повтор с тем же ключом возвращает сохранённый ответ
+      - name: personId
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[0-9]+$
+        description: Идентификатор
+      - name: documentId
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[0-9]+$
+        description: Идентификатор
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DocumentReplace'
+            example:
+              replacement_document_id: '778'
+              effective_at: '2026-10-28T12:00:00Z'
+              reason_code: expired_by_age
+      responses:
+        '200':
+          description: Паспорт заменён
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentReplacement'
+        '404':
+          description: person_document_not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: replacement_document_invalid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-required-roles:
+      - administrator
+      tags:
+      - Documents
+      x-oms-owner: OMS2
+      x-oms-plane: public
+      x-oms-api-family: people
+  /v1/people/{personId}/identifiers:
+    post:
+      operationId: oms2CreatePersonIdentifier
+      summary: OMS2 add INN or SNILS
+      description: 'Добавляет ИНН или СНИЛС (только RU) с проверкой контрольной суммы. Значение хранится зашифрованным, для точного совпадения используется HMAC. Идентификатор создаётся в статусе pending.
+
+
+        Access: administrator role only.'
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: UUID ключа идемпотентности; повтор с тем же ключом возвращает сохранённый ответ
+      - name: personId
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[0-9]+$
+        description: Идентификатор
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IdentifierCreate'
+            example:
+              identifier_type: inn
+              country_code: RU
+              identifier_value: '500100732259'
+      responses:
+        '201':
+          description: Идентификатор добавлен
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Identifier'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-required-roles:
+      - administrator
+      tags:
+      - Identifiers
+      x-oms-owner: OMS2
+      x-oms-plane: public
+      x-oms-api-family: people
+  /v1/people/{personId}/identifiers/{identifierId}/verify:
+    post:
+      operationId: oms2VerifyPersonIdentifier
+      summary: OMS2 verify INN or SNILS
+      description: 'Подтверждает идентификатор. При точном совпадении с уже подтверждённым INN/SNILS другого человека выполняется автоматическое объединение дублей (resolution=linked_existing_person), иначе создаётся новый подтверждённый идентификатор.
+
+
+        Access: administrator role only.'
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: UUID ключа идемпотентности; повтор с тем же ключом возвращает сохранённый ответ
+      - name: personId
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[0-9]+$
+        description: Идентификатор
+      - name: identifierId
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[0-9]+$
+        description: Идентификатор
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IdentifierVerify'
+            example:
+              decision: verified
+              verification_method: official_source
+              reason: проверено в ФНС
+      responses:
+        '200':
+          description: Идентификатор подтверждён
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IdentifierVerification'
+        '404':
+          description: person_identifier_not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: identifier_identity_conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-required-roles:
+      - administrator
+      tags:
+      - Identifiers
+      x-oms-owner: OMS2
+      x-oms-plane: public
+      x-oms-api-family: people
+  /v1/people/{personId}/legal-name-changes:
+    post:
+      operationId: oms2ChangeLegalName
+      summary: OMS2 change legal name
+      description: 'Создаёт новую версию ФИО с сохранением истории и публикует people.identity.changed и people.performer_profile.changed. person_id, username, login methods и роли не меняются. Для marriage, divorce и court_order требуется подтверждённое свидетельство о смене имени.
+
+
+        Access: administrator role only.'
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: UUID ключа идемпотентности; повтор с тем же ключом возвращает сохранённый ответ
+      - name: personId
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[0-9]+$
+        description: Идентификатор
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LegalNameChange'
+            example:
+              surname: Петрова
+              firstname: Анна
+              patronymic: Сергеевна
+              effective_at: '2026-10-29T00:00:00Z'
+              reason_code: marriage
+              source_document_id: '515'
+      responses:
+        '200':
+          description: ФИО изменено
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LegalNameChanged'
+        '404':
+          description: person_not_found или person_document_not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: name_history_conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-required-roles:
+      - administrator
+      tags:
+      - People
+      x-oms-owner: OMS2
+      x-oms-plane: public
+      x-oms-api-family: people
+  /v1/people/{duplicatePersonId}/merge:
+    post:
+      operationId: oms2MergePeople
+      summary: OMS2 merge duplicate persons
+      description: 'Объединяет дубль с канонической персоной. Для reason_code=verified_identifier требуется точное совпадение подтверждённого INN/SNILS или паспорта. Публикует people.merged в оба топика; история, идентификаторы и профиль дубля сохраняются со ссылкой на каноническую персону. Требует роль administrator.
+
+
+        Access: administrator role only.'
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: UUID ключа идемпотентности; повтор с тем же ключом возвращает сохранённый ответ
+      - name: duplicatePersonId
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[0-9]+$
+        description: person_id дубля
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MergeCreate'
+            example:
+              canonical_person_id: '2000'
+              reason_code: verified_identifier
+      responses:
+        '200':
+          description: Персоны объединены
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MergeResult'
+        '404':
+          description: person_not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: person_already_merged или person_merge_conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-required-roles:
+      - administrator
+      tags:
+      - People
+      x-oms-owner: OMS2
+      x-oms-plane: public
+      x-oms-api-family: people
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    PersonCreate:
+      type: object
+      required:
+      - surname
+      - firstname
+      - gender
+      properties:
+        surname:
+          type: string
+          minLength: 1
+          maxLength: 50
+        firstname:
+          type: string
+          minLength: 1
+          maxLength: 50
+        patronymic:
+          type:
+          - string
+          - 'null'
+          maxLength: 50
+        gender:
+          type: string
+          enum:
+          - M
+          - F
+          - U
+        contacts:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContactInput'
+    PersonCreated:
+      type: object
+      required:
+      - person_id
+      - identity_status
+      - created_at
+      - possible_duplicates
+      properties:
+        person_id:
+          $ref: '#/components/schemas/PersonId'
+        identity_status:
+          type: string
+          enum:
+          - provisional
+          - verified
+          - merged
+        created_at:
+          type: string
+          format: date-time
+        possible_duplicates:
+          type: array
+          items:
+            $ref: '#/components/schemas/PossibleDuplicate'
+    PerformerProfileUpdate:
+      type: object
+      required:
+      - profile_status
+      additionalProperties: false
+      properties:
+        profile_status:
+          type: string
+          enum:
+          - active
+          - inactive
+        engagement_type:
+          $ref: '#/components/schemas/EngagementType'
+        medical_book_status:
+          $ref: '#/components/schemas/MedicalBookStatus'
+        change_reason:
+          type: string
+          maxLength: 255
+    PerformerProfile:
+      type: object
+      required:
+      - person_id
+      - display_name
+      - profile_status
+      - engagement_type
+      - engagement_type_validation_status
+      - engagement_type_selected_at
+      - medical_book_status
+      - funnel_stage
+      - funnel_stage_changed_at
+      - completed_shifts_count
+      - work_periods
+      - addresses
+      - documents
+      - identifiers
+      - updated_at
+      properties:
+        person_id:
+          $ref: '#/components/schemas/PersonId'
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 255
+        profile_status:
+          type: string
+          enum:
+          - active
+          - inactive
+        engagement_type:
+          $ref: '#/components/schemas/EngagementType'
+        engagement_type_validation_status:
+          $ref: '#/components/schemas/EngagementTypeValidationStatus'
+        engagement_type_selected_at:
+          type: string
+          format: date-time
+        engagement_type_validated_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        engagement_type_validated_by_user_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+        engagement_type_rejection_reason:
+          type:
+          - string
+          - 'null'
+          maxLength: 255
+        medical_book_status:
+          $ref: '#/components/schemas/MedicalBookStatus'
+        funnel_stage:
+          $ref: '#/components/schemas/FunnelStage'
+        funnel_stage_changed_at:
+          type: string
+          format: date-time
+        completed_shifts_count:
+          type: integer
+          minimum: 0
+        first_booked_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        first_shift_completed_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        fifth_shift_completed_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        work_periods:
+          type: array
+          items:
+            $ref: '#/components/schemas/PerformerWorkPeriod'
+        addresses:
+          type: array
+          items:
+            $ref: '#/components/schemas/PersonAddress'
+        documents:
+          type: array
+          items:
+            $ref: '#/components/schemas/Document'
+        identifiers:
+          type: array
+          items:
+            $ref: '#/components/schemas/Identifier'
+        updated_at:
+          type: string
+          format: date-time
+    Error:
+      type: object
+      required:
+      - detail
+      properties:
+        detail: {}
+    EngagementTypeVerify:
+      type: object
+      required:
+      - decision
+      - reason
+      additionalProperties: false
+      properties:
+        decision:
+          type: string
+          enum:
+          - verified
+          - rejected
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 255
+    EngagementTypeVerification:
+      type: object
+      required:
+      - person_id
+      - engagement_type
+      - engagement_type_validation_status
+      - engagement_type_validated_at
+      - funnel_stage
+      properties:
+        person_id:
+          $ref: '#/components/schemas/PersonId'
+        engagement_type:
+          $ref: '#/components/schemas/EngagementType'
+        engagement_type_validation_status:
+          $ref: '#/components/schemas/EngagementTypeValidationStatus'
+        engagement_type_validated_at:
+          type: string
+          format: date-time
+        engagement_type_validated_by_user_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+        engagement_type_rejection_reason:
+          type:
+          - string
+          - 'null'
+          maxLength: 255
+        funnel_stage:
+          $ref: '#/components/schemas/FunnelStage'
+    PerformerWorkPeriodCreate:
+      type: object
+      required:
+      - starts_at
+      - engagement_type
+      - reason
+      additionalProperties: false
+      properties:
+        starts_at:
+          type: string
+          format: date-time
+        engagement_type:
+          $ref: '#/components/schemas/EngagementType'
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 255
+    PerformerWorkPeriod:
+      type: object
+      required:
+      - work_period_id
+      - person_id
+      - status
+      - engagement_type
+      - starts_at
+      - created_at
+      properties:
+        work_period_id:
+          $ref: '#/components/schemas/PersonId'
+        person_id:
+          $ref: '#/components/schemas/PersonId'
+        status:
+          type: string
+          enum:
+          - active
+          - terminated
+        engagement_type:
+          $ref: '#/components/schemas/EngagementType'
+        starts_at:
+          type: string
+          format: date-time
+        ends_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+    PerformerWorkPeriodTerminate:
+      type: object
+      required:
+      - effective_at
+      - reason
+      additionalProperties: false
+      properties:
+        effective_at:
+          type: string
+          format: date-time
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 255
+    PerformerWorkPeriodTerminated:
+      type: object
+      required:
+      - work_period_id
+      - status
+      - ends_at
+      - funnel_stage
+      properties:
+        work_period_id:
+          $ref: '#/components/schemas/PersonId'
+        status:
+          type: string
+          enum:
+          - terminated
+        ends_at:
+          type: string
+          format: date-time
+        funnel_stage:
+          $ref: '#/components/schemas/FunnelStage'
+    PersonAddressCreate:
+      type: object
+      required:
+      - address_type
+      - country_code
+      - region
+      - city
+      additionalProperties: false
+      properties:
+        address_type:
+          type: string
+          enum:
+          - registration
+          - work_search
+        is_primary:
+          type: boolean
+          default: false
+        country_code:
+          type: string
+          pattern: ^[A-Z]{2}$
+        country:
+          type:
+          - string
+          - 'null'
+          maxLength: 250
+        region:
+          type: string
+          minLength: 1
+          maxLength: 250
+        city:
+          type: string
+          minLength: 1
+          maxLength: 250
+        street:
+          type:
+          - string
+          - 'null'
+          maxLength: 250
+        house:
+          type:
+          - string
+          - 'null'
+          maxLength: 250
+        block:
+          type:
+          - string
+          - 'null'
+          maxLength: 250
+        flat:
+          type:
+          - string
+          - 'null'
+          maxLength: 250
+        postal_code:
+          type:
+          - string
+          - 'null'
+          maxLength: 32
+        lat:
+          type:
+          - number
+          - 'null'
+          minimum: -90
+          maximum: 90
+        lon:
+          type:
+          - number
+          - 'null'
+          minimum: -180
+          maximum: 180
+    PersonAddress:
+      type: object
+      required:
+      - person_address_id
+      - person_id
+      - address_type
+      - is_primary
+      - country_code
+      - region
+      - city
+      - created_at
+      properties:
+        person_address_id:
+          $ref: '#/components/schemas/PersonId'
+        person_id:
+          $ref: '#/components/schemas/PersonId'
+        address_type:
+          type: string
+          enum:
+          - registration
+          - work_search
+        is_primary:
+          type: boolean
+        country_code:
+          type: string
+        country:
+          type:
+          - string
+          - 'null'
+          maxLength: 250
+        region:
+          type: string
+        city:
+          type: string
+        street:
+          type:
+          - string
+          - 'null'
+          maxLength: 250
+        house:
+          type:
+          - string
+          - 'null'
+          maxLength: 250
+        block:
+          type:
+          - string
+          - 'null'
+          maxLength: 250
+        flat:
+          type:
+          - string
+          - 'null'
+          maxLength: 250
+        postal_code:
+          type:
+          - string
+          - 'null'
+          maxLength: 32
+        lat:
+          type:
+          - number
+          - 'null'
+          minimum: -90
+          maximum: 90
+        lon:
+          type:
+          - number
+          - 'null'
+          minimum: -180
+          maximum: 180
+        created_at:
+          type: string
+          format: date-time
+    PersonAddressSetPrimary:
+      type: object
+      required:
+      - is_primary
+      additionalProperties: false
+      properties:
+        is_primary:
+          type: boolean
+    DocumentCreate:
+      type: object
+      required:
+      - document_type
+      - issuing_country_code
+      - document_number
+      - issued_at
+      properties:
+        document_type:
+          type: string
+          enum:
+          - passport
+          - name_change_certificate
+        passport_kind:
+          type:
+          - string
+          - 'null'
+          enum:
+          - national
+          - foreign
+          - other
+          - null
+        issuing_country_code:
+          type: string
+          pattern: ^[A-Za-z]{2}$
+        document_number:
+          type: string
+          minLength: 1
+          maxLength: 64
+        issued_at:
+          type: string
+          format: date
+        valid_from:
+          type:
+          - string
+          - 'null'
+          format: date
+        valid_to:
+          type:
+          - string
+          - 'null'
+          format: date
+        is_primary:
+          type: boolean
+          default: false
+    Document:
+      type: object
+      required:
+      - document_id
+      - person_id
+      - document_type
+      - issuing_country_code
+      - verification_status
+      - status
+      - issued_at
+      properties:
+        document_id:
+          $ref: '#/components/schemas/PersonId'
+        person_id:
+          $ref: '#/components/schemas/PersonId'
+        document_type:
+          type: string
+        passport_kind:
+          type:
+          - string
+          - 'null'
+        issuing_country_code:
+          type: string
+        verification_status:
+          type: string
+          enum:
+          - pending
+          - verified
+          - rejected
+        status:
+          type: string
+          enum:
+          - pending_verification
+          - active
+          - expired
+          - replaced
+          - revoked
+        issued_at:
+          type: string
+          format: date
+        valid_from:
+          type:
+          - string
+          - 'null'
+          format: date
+        valid_to:
+          type:
+          - string
+          - 'null'
+          format: date
+        is_primary:
+          type:
+          - boolean
+          - 'null'
+    DocumentVerify:
+      type: object
+      required:
+      - decision
+      - reason
+      properties:
+        decision:
+          type: string
+          enum:
+          - verified
+          - rejected
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 255
+    DocumentVerification:
+      type: object
+      required:
+      - document_id
+      - verification_status
+      - status
+      - verified_at
+      properties:
+        document_id:
+          $ref: '#/components/schemas/PersonId'
+        verification_status:
+          type: string
+          enum:
+          - verified
+          - rejected
+        status:
+          type: string
+        verified_at:
+          type: string
+          format: date-time
+        verified_by_user_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+    DocumentReplace:
+      type: object
+      required:
+      - replacement_document_id
+      - effective_at
+      - reason_code
+      properties:
+        replacement_document_id:
+          $ref: '#/components/schemas/PersonId'
+        effective_at:
+          type: string
+          format: date-time
+        reason_code:
+          type: string
+          enum:
+          - expired_by_age
+          - damaged
+          - lost
+          - other
+    DocumentReplacement:
+      type: object
+      required:
+      - old_document_id
+      - replacement_document_id
+      - old_status
+      - new_status
+      - effective_at
+      properties:
+        old_document_id:
+          $ref: '#/components/schemas/PersonId'
+        replacement_document_id:
+          $ref: '#/components/schemas/PersonId'
+        old_status:
+          type: string
+        new_status:
+          type: string
+        effective_at:
+          type: string
+          format: date-time
+    IdentifierCreate:
+      type: object
+      required:
+      - identifier_type
+      - country_code
+      - identifier_value
+      properties:
+        identifier_type:
+          type: string
+          enum:
+          - inn
+          - snils
+        country_code:
+          type: string
+          enum:
+          - RU
+        identifier_value:
+          type: string
+          minLength: 1
+          maxLength: 32
+    Identifier:
+      type: object
+      required:
+      - identifier_id
+      - person_id
+      - identifier_type
+      - country_code
+      - verification_status
+      - status
+      - created_at
+      properties:
+        identifier_id:
+          $ref: '#/components/schemas/PersonId'
+        person_id:
+          $ref: '#/components/schemas/PersonId'
+        identifier_type:
+          type: string
+          enum:
+          - inn
+          - snils
+        country_code:
+          type: string
+        verification_status:
+          type: string
+          enum:
+          - pending
+          - verified
+          - rejected
+        status:
+          type: string
+          enum:
+          - active
+          - merged
+          - revoked
+        created_at:
+          type: string
+          format: date-time
+    IdentifierVerify:
+      type: object
+      required:
+      - decision
+      - verification_method
+      - reason
+      properties:
+        decision:
+          type: string
+          enum:
+          - verified
+          - rejected
+        verification_method:
+          type: string
+          enum:
+          - official_source
+          - manual_document
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 255
+    IdentifierVerification:
+      type: object
+      required:
+      - identifier_id
+      - person_id
+      - identifier_type
+      - country_code
+      - verification_status
+      - resolution
+      properties:
+        identifier_id:
+          $ref: '#/components/schemas/PersonId'
+        person_id:
+          $ref: '#/components/schemas/PersonId'
+        identifier_type:
+          type: string
+          enum:
+          - inn
+          - snils
+        country_code:
+          type: string
+        verification_status:
+          type: string
+          enum:
+          - verified
+          - rejected
+        verified_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        verified_by_user_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+        resolution:
+          type: string
+          enum:
+          - new_identifier
+          - linked_existing_person
+        merged_from_person_id:
+          oneOf:
+          - $ref: '#/components/schemas/PersonId'
+          - type: 'null'
+    LegalNameChange:
+      type: object
+      required:
+      - surname
+      - firstname
+      - effective_at
+      - reason_code
+      properties:
+        surname:
+          type: string
+          minLength: 1
+          maxLength: 50
+        firstname:
+          type: string
+          minLength: 1
+          maxLength: 50
+        patronymic:
+          type:
+          - string
+          - 'null'
+          maxLength: 50
+        effective_at:
+          type: string
+          format: date-time
+        reason_code:
+          type: string
+          enum:
+          - marriage
+          - divorce
+          - court_order
+          - correction
+          - other
+        source_document_id:
+          oneOf:
+          - $ref: '#/components/schemas/PersonId'
+          - type: 'null'
+    LegalNameChanged:
+      type: object
+      required:
+      - person_id
+      - surname
+      - firstname
+      - effective_at
+      - name_version
+      properties:
+        person_id:
+          $ref: '#/components/schemas/PersonId'
+        surname:
+          type: string
+        firstname:
+          type: string
+        patronymic:
+          type:
+          - string
+          - 'null'
+        effective_at:
+          type: string
+          format: date-time
+        name_version:
+          type: integer
+          minimum: 1
+    MergeCreate:
+      type: object
+      required:
+      - canonical_person_id
+      - reason_code
+      properties:
+        canonical_person_id:
+          $ref: '#/components/schemas/PersonId'
+        reason_code:
+          type: string
+          enum:
+          - verified_identifier
+          - manual_review
+          - data_correction
+    MergeResult:
+      type: object
+      required:
+      - duplicate_person_id
+      - canonical_person_id
+      - merged_at
+      - merge_status
+      properties:
+        duplicate_person_id:
+          $ref: '#/components/schemas/PersonId'
+        canonical_person_id:
+          $ref: '#/components/schemas/PersonId'
+        merged_at:
+          type: string
+          format: date-time
+        merge_status:
+          type: string
+          enum:
+          - merged
+    ContactInput:
+      type: object
+      required:
+      - type
+      - value
+      properties:
+        type:
+          type: string
+          enum:
+          - phone
+          - email
+        value:
+          type: string
+          minLength: 1
+        is_primary:
+          type: boolean
+          default: false
+    PersonId:
+      type: string
+      pattern: ^[0-9]+$
+      description: 'Стабильный person_id OMS2: BIGINT в БД-источнике, десятичная строка в JSON, JWT и Kafka.'
+    PossibleDuplicate:
+      type: object
+      required:
+      - person_id
+      - match_reasons
+      properties:
+        person_id:
+          $ref: '#/components/schemas/PersonId'
+        match_reasons:
+          type: array
+          items:
+            type: string
+    EngagementType:
+      type: string
+      enum:
+      - gph
+      - self_employed
+      description: 'Тип оформления исполнителя: договор ГПХ или самозанятость.'
+    MedicalBookStatus:
+      type: string
+      enum:
+      - none
+      - non_food
+      - food
+    EngagementTypeValidationStatus:
+      type: string
+      enum:
+      - pending
+      - verified
+      - rejected
+    FunnelStage:
+      type: string
+      enum:
+      - PERFORMER_BLANK
+      - PERFORMER_PROFILE
+      - PERFORMER_DOCS_PENDING
+      - PERFORMER_READY_NON_MEDICAL
+      - PERFORMER_READY_NON_FOOD
+      - PERFORMER_READY_FOOD
+      - PERFORMER_BOOKED_SHIFT
+      - PERFORMER_FIRST_SHIFT_COMPLETED
+      - PERFORMER_FIFTH_SHIFT_COMPLETED
+      - PERFORMER_PROFILE_DELETED
+      description: PERFORMER_BLANK не хранится в профиле и используется в отчётах и проекции OMS5.
+  responses:
+    Unauthorized:
+      description: Unauthorized
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: Forbidden
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ValidationError:
+      description: Validation error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    InternalServerError:
+      description: Internal server error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'

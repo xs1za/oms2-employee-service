@@ -12,7 +12,7 @@ OMS2 ведет мастер-данные Person и профили исполн�
 
 ## API
 
-OMS2 работает на Django и не предоставляет FastAPI Swagger UI. Общий контракт: ../platform/contracts/openapi_oms_microservices.json.
+OMS2 работает на Django и не предоставляет FastAPI Swagger UI. Owned OpenAPI-фрагмент People API: `api/openapi.yaml`; общий контракт: ../platform/contracts/openapi_oms_microservices.json.
 
 Основные маршруты:
 
@@ -24,7 +24,9 @@ OMS2 работает на Django и не предоставляет FastAPI Swa
 - GET и POST /api/v1/people/{personId}/addresses; POST .../set-primary
 - Документы, идентификаторы, смена юридического имени и merge доступны под /api/v1/people/{personId}/...
 
-API проверяет Bearer token через OMS1 /auth/verify. Чтение Person, профиля и адресов доступно ролям `manager`, `supervisor` и `administrator`; изменения, документы, идентификаторы, merge, смена имени и периоды работы требуют роль `administrator`. Service callers используют JWT со scope `employees` для чтения.
+API проверяет пользовательский Bearer JWT локально по RS256 и cached JWKS OMS1. Проверяются подпись, `iss=urn:it-spectr:oms1`, `aud=oms-api`, `typ=user`, `exp` и `uid`; service token проверяется теми же ключами и должен иметь scope `employees`. OMS1 `/auth/verify` на каждом запросе не вызывается. Ключи загружаются при старте процесса и обновляются по TTL; при неизвестном `kid` выполняется одно обновление key set. Если холодный кэш пуст и JWKS недоступен, API возвращает `503 auth_keys_unavailable`; при недоступности OMS1 с загруженным ключом запрос продолжает обрабатываться.
+
+Чтение Person, профиля и адресов доступно ролям `manager`, `supervisor` и `administrator`; изменения, документы, идентификаторы, merge, смена имени и периоды работы требуют роль `administrator`. Service callers используют JWT со scope `employees` для чтения.
 
 ## Kafka
 
@@ -49,7 +51,7 @@ python manage.py consume_operations_performer
 
 ## Локальный запуск
 
-Нужны PostgreSQL/PostGIS и значения DATABASE_URL, SECRET_KEY, OMS1_AUTH_BASE_URL, PERSON_DATA_ENCRYPTION_KEY и PERSON_IDENTIFIER_HMAC_KEY в локальном .env. Не добавляйте ключи в Git.
+Нужны PostgreSQL/PostGIS и значения DATABASE_URL, SECRET_KEY, OMS1_AUTH_BASE_URL, OMS1_JWKS_URL, PERSON_DATA_ENCRYPTION_KEY и PERSON_IDENTIFIER_HMAC_KEY в локальном .env. Кэш JWKS настраивается через OMS1_JWKS_CACHE_TTL_SECONDS (по умолчанию 300), OMS1_JWKS_FAILURE_BACKOFF_SECONDS (30) и OMS1_JWKS_TIMEOUT_SECONDS (3). Не добавляйте ключи в Git.
 
 ```powershell
 python -m venv .venv
