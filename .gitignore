@@ -13,3 +13,7 @@ venv/
 db.sqlite3
 staticfiles/
 k8s/secret.yaml
+.env.k8s*
+*.pem
+*.key
+secrets/
