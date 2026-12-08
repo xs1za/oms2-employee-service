@@ -23,8 +23,11 @@ from apps.employees.views import about_page, employees_page, index_page
 from apps.healthcheck.views import health, live, ready
 
 urlpatterns = [
+    path("health", health),
     path("health/", health),
+    path("health/live", live),
     path("health/live/", live),
+    path("health/ready", ready),
     path("health/ready/", ready),
     path("admin/", admin.site.urls),
     path("", index_page),

@@ -18,7 +18,7 @@ Django admin доступен через Gateway: `http://ops.oms.test/oms2/admi
 
 Основные маршруты:
 
-- GET /health/live/ и GET /health/ready/
+- GET /health, GET /health/live и GET /health/ready; те же пути со слэшем на конце отвечают без редиректа
 - POST /api/v1/people
 - GET и PUT /api/v1/people/{personId}/performer-profile
 - POST /api/v1/people/{personId}/performer-profile/engagement-type/verify

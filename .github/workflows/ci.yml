@@ -27,3 +27,6 @@ jobs:
           if [ -f tests/test_openapi_people.py ]; then
             docker run --rm oms2:ci python manage.py test tests.test_openapi_people -v 1
           fi
+          if [ -f apps/healthcheck/tests.py ]; then
+            docker run --rm oms2:ci python manage.py test apps.healthcheck -v 1
+          fi
