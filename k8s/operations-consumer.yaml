@@ -19,6 +19,10 @@ spec:
           image: oms2:latest
           imagePullPolicy: IfNotPresent
           command: ["python", "manage.py", "consume_operations_performer", "--poll-interval", "1"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 160Mi
           envFrom:
             - configMapRef:
                 name: oms2-config
