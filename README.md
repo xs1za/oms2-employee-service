@@ -14,7 +14,7 @@ OMS2 ведет мастер-данные Person и профили исполн�
 
 OMS2 работает на Django и не предоставляет FastAPI Swagger UI. Owned OpenAPI-фрагмент People API: `api/openapi.yaml`; общий контракт: ../platform/contracts/openapi_oms_microservices.json.
 
-Django admin доступен через Gateway: `http://ops.oms.test/oms2/admin/`. Пользователь admin создается по `platform/docs/K8S_FULL_SETUP.md`, раздел 8.1. Операционный health endpoint через Gateway: `http://ops.oms.test/oms2/health/`.
+Django admin доступен через Gateway: `http://ops.oms.test/oms2/admin/`. Пользователь admin создается по `platform/docs/K8S_FULL_SETUP.md`, раздел 3.9.1. Операционный health endpoint через Gateway: `http://ops.oms.test/oms2/health/`.
 
 Основные маршруты:
 
