@@ -301,6 +301,22 @@ def _audience_includes(value, expected: str) -> bool:
     return False
 
 
+def authorize_booking_state_service(request: HttpRequest) -> tuple[dict | None, JsonResponse | None]:
+    """Authorize OMS5 service token (typ=service, sub=OMS5, aud=OMS5, scope employees:blocking:read)."""
+    audience = getattr(settings, "OMS5_SERVICE_JWT_AUDIENCE", "OMS5")
+    principal, error = verified_principal(request, audience=audience)
+    if error:
+        return None, error
+    if principal.get("type") != "service" or principal.get("subject") != "OMS5":
+        return None, _forbidden("scope_required", "Required service OMS5 with scope employees:blocking:read")
+    if not _audience_includes(principal.get("audience"), audience):
+        return None, _invalid_token("Token audience is invalid for this endpoint")
+    scopes = set(principal.get("scopes") or [])
+    if "employees:blocking:read" not in scopes:
+        return None, _forbidden("scope_required", "Required scope: employees:blocking:read")
+    return principal, None
+
+
 def authorize_registration_service(request: HttpRequest) -> tuple[dict | None, JsonResponse | None]:
     """Authorize OMS1 service registration with aud=OMS2 and employees:register."""
     service_audience = getattr(settings, "OMS2_SERVICE_JWT_AUDIENCE", "OMS2")

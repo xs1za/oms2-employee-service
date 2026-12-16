@@ -1,0 +1,34 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: oms2-rating-consumer
+  namespace: oms
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: oms2-rating-consumer
+  template:
+    metadata:
+      labels:
+        app: oms2-rating-consumer
+    spec:
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: consumer
+          image: oms2:latest
+          imagePullPolicy: IfNotPresent
+          command: ["python", "manage.py", "consume_performer_rating", "--poll-interval", "1"]
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sh", "-c", "sleep 5"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 160Mi
+          envFrom:
+            - configMapRef:
+                name: oms2-config
+            - secretRef:
+                name: oms2-secret

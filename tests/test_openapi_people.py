@@ -28,6 +28,8 @@ EXPECTED_OPERATIONS = {
     "oms2UpsertMeIdentifier",
     "oms2UpdateMeEngagementType",
     "oms2VerifyPersonContact",
+    "oms2UnblockPerformerRating",
+    "oms2GetPerformerBookingStateInternal",
 }
 
 VERBS = {"get", "post", "put", "patch", "delete", "head", "options", "trace"}
@@ -70,16 +72,20 @@ class PeopleOpenApiTest(SimpleTestCase):
             "/v1/me/identifiers/{identifierType}",
             "/v1/me/performer-profile/engagement-type",
             "/v1/people/{personId}/contacts/{contactId}/verify",
+            "/v1/people/{personId}/performer-rating/unblock",
+            "/api/v1/internal/people/{personId}/booking-state",
         }
         self.assertEqual(set(self.document["paths"]), expected_paths)
 
         for (path, method), operation in self.operations.items():
             with self.subTest(path=path, method=method):
                 self.assertEqual(operation["x-oms-owner"], "OMS2")
-                self.assertEqual(operation["x-oms-plane"], "public")
+                expected_plane = "internal" if path.startswith("/api/v1/internal/") else "public"
+                self.assertEqual(operation["x-oms-plane"], expected_plane)
                 expected_family = "performer_self_service" if path.startswith("/v1/me") else "people"
                 self.assertEqual(operation["x-oms-api-family"], expected_family)
-                self.assertTrue(path.startswith("/v1/"))
+                if expected_plane == "public":
+                    self.assertTrue(path.startswith("/v1/"))
                 self.assertTrue(operation["operationId"].startswith("oms2"))
                 self.assertEqual(len(operation["tags"]), 1)
                 self.assertIn(operation["tags"][0], {"People", "Addresses", "Documents", "Identifiers"})
@@ -137,6 +143,15 @@ class PeopleOpenApiTest(SimpleTestCase):
         serialized = OPENAPI_PATH.read_text(encoding="utf-8")
         self.assertNotIn("/api/employees", serialized)
         self.assertNotIn("personnel_number", serialized)
-        self.assertNotIn("/api/v1", serialized)
+        self.assertNotIn("/api/v1/people", serialized)
+        self.assertNotIn("/api/v1/me", serialized)
         self.assertNotIn("/oms2", serialized)
         self.assertNotIn("/v1/performers", serialized)
+
+    def test_rating_admin_and_internal_service_operations(self):
+        unblock = self.document["paths"]["/v1/people/{personId}/performer-rating/unblock"]["post"]
+        self.assertEqual(unblock["x-required-roles"], ["administrator"])
+        internal = self.document["paths"]["/api/v1/internal/people/{personId}/booking-state"]["get"]
+        self.assertEqual(internal["x-oms-plane"], "internal")
+        self.assertEqual(internal["x-required-service-scopes"], ["employees:blocking:read"])
+        self.assertEqual(internal["security"], [{"bearerAuth": []}])

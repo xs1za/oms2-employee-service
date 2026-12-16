@@ -1,0 +1,30 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: oms2-rating-recalc
+  namespace: oms
+spec:
+  schedule: "0 3 * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        spec:
+          restartPolicy: Never
+          terminationGracePeriodSeconds: 30
+          containers:
+            - name: recalc
+              image: oms2:latest
+              imagePullPolicy: IfNotPresent
+              command: ["python", "manage.py", "recalculate_performer_ratings"]
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 160Mi
+              envFrom:
+                - configMapRef:
+                    name: oms2-config
+                - secretRef:
+                    name: oms2-secret

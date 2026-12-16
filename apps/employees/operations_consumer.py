@@ -3,8 +3,9 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import json
 import logging
+import signal
 import time
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from confluent_kafka import Consumer, KafkaError, TopicPartition
 from django.conf import settings
@@ -189,7 +190,107 @@ def handle_raw_message(raw: bytes | str) -> str:
     return process_event(event)
 
 
+class FailedEventNotPersisted(Exception):
+    """The failed inbox row could not be written; the offset must not be committed."""
+
+
+def _deterministic_failed_uuid(value: str) -> UUID:
+    return uuid5(NAMESPACE_URL, f"oms2-operations-failed:{value}")
+
+
+def _record_failed_raw(raw: bytes | str, last_error: str, attempts: int) -> bool:
+    text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
+    try:
+        event = json.loads(text)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        event = {"raw": text}
+    if not isinstance(event, dict):
+        event = {"raw": text}
+    parsed_id = _uuid(event.get("event_id"))
+    event_id = parsed_id or _deterministic_failed_uuid(text)
+    payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+    person_id = _decimal_id(payload.get("person_id"))
+    assignment_id = _uuid(payload.get("assignment_id"))
+    event_type = event.get("event_type") if isinstance(event.get("event_type"), str) else ""
+    persisted = False
+    try:
+        with transaction.atomic():
+            existing = OperationsEventInbox.objects.select_for_update().filter(event_id=event_id).first()
+            if existing is not None:
+                if existing.outcome != OperationsEventInbox.OUTCOME_APPLIED:
+                    existing.outcome = OperationsEventInbox.OUTCOME_FAILED
+                    existing.payload = {**existing.payload, "_last_error": last_error[:2000], "_attempts": attempts} if isinstance(existing.payload, dict) else {"raw": existing.payload, "_last_error": last_error[:2000]}
+                    existing.person_id = existing.person_id or person_id
+                    existing.assignment_id = existing.assignment_id or assignment_id
+                    existing.save(update_fields=("outcome", "payload", "person_id", "assignment_id"))
+            else:
+                OperationsEventInbox.objects.create(
+                    event_id=event_id,
+                    event_type=event_type[:80],
+                    person_id=person_id,
+                    assignment_id=assignment_id,
+                    outcome=OperationsEventInbox.OUTCOME_FAILED,
+                    payload={**event, "_last_error": last_error[:2000], "_attempts": attempts},
+                    processed_at=django_timezone.now(),
+                )
+        persisted = True
+    except Exception:
+        logger.exception(
+            "operations_failed_event_record_error",
+            extra={"event_id": str(event_id), "result": "failed"},
+        )
+    logger.error(
+        "operations_alert_inbox_failed",
+        extra={
+            "alert": "operations_inbox_failed_events",
+            "event_id": str(event_id),
+            "event_type": event_type or "unknown",
+            "person_id": person_id,
+            "result": "failed",
+            "persisted": persisted,
+        },
+    )
+    return persisted
+
+
+def _process_message_with_retries(raw: bytes | str) -> str:
+    max_attempts = max(1, int(settings.OPERATIONS_CONSUMER_MAX_ATTEMPTS))
+    last_error: Exception | None = None
+    for attempt in range(1, max_attempts + 1):
+        try:
+            return handle_raw_message(raw)
+        except Exception as exc:
+            last_error = exc
+            logger.warning(
+                "operations_consumer_retry",
+                extra={
+                    "attempt": attempt,
+                    "max_attempts": max_attempts,
+                    "error_code": type(exc).__name__,
+                    "result": "retry",
+                },
+            )
+            if attempt < max_attempts:
+                time.sleep(RETRY_DELAY_SECONDS)
+    error_text = f"{type(last_error).__name__}: {last_error}"
+    if not _record_failed_raw(raw, error_text, max_attempts):
+        raise FailedEventNotPersisted(error_text)
+    return OperationsEventInbox.OUTCOME_FAILED
+
+
 def run_consumer(*, once: bool = False, poll_interval: float = 1.0) -> int:
+    stop = {"requested": False}
+
+    def _handle_term(signum, frame):
+        stop["requested"] = True
+
+    previous_handler = None
+    try:
+        previous_handler = signal.getsignal(signal.SIGTERM)
+        signal.signal(signal.SIGTERM, _handle_term)
+    except (ValueError, OSError):
+        previous_handler = None
+
     consumer = Consumer(
         {
             "bootstrap.servers": settings.KAFKA_BOOTSTRAP_SERVERS,
@@ -202,7 +303,7 @@ def run_consumer(*, once: bool = False, poll_interval: float = 1.0) -> int:
     logger.info("Started OMS2 operations performer consumer for %s", TOPIC)
     processed = 0
     try:
-        while True:
+        while not stop["requested"]:
             message = consumer.poll(max(0.1, poll_interval))
             if message is None:
                 if once:
@@ -214,16 +315,36 @@ def run_consumer(*, once: bool = False, poll_interval: float = 1.0) -> int:
                     time.sleep(max(0.1, poll_interval))
                 continue
             try:
-                handle_raw_message(message.value())
+                _process_message_with_retries(message.value())
+            except FailedEventNotPersisted:
+                logger.error(
+                    "operations_alert_dlq_persist_failed",
+                    extra={
+                        "alert": "operations_inbox_failed_events",
+                        "partition": message.partition(),
+                        "offset": message.offset(),
+                        "result": "failed_not_persisted",
+                    },
+                )
+                consumer.seek(TopicPartition(message.topic(), message.partition(), message.offset()))
+                time.sleep(RETRY_DELAY_SECONDS)
+                continue
+            try:
+                consumer.commit(message=message, asynchronous=False)
             except Exception:
                 logger.exception(
-                    "Failed to apply operations performer event; offset is not committed",
+                    "Failed to commit operations performer offset",
                     extra={"partition": message.partition(), "offset": message.offset()},
                 )
                 consumer.seek(TopicPartition(message.topic(), message.partition(), message.offset()))
                 time.sleep(RETRY_DELAY_SECONDS)
                 continue
-            consumer.commit(message=message, asynchronous=False)
             processed += 1
     finally:
         consumer.close()
+        if previous_handler is not None:
+            try:
+                signal.signal(signal.SIGTERM, previous_handler)
+            except (ValueError, OSError):
+                pass
+    return processed

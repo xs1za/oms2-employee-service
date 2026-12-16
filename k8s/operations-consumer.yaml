@@ -14,11 +14,16 @@ spec:
         app: oms2-operations-consumer
     spec:
       restartPolicy: Always
+      terminationGracePeriodSeconds: 30
       containers:
         - name: consumer
           image: oms2:latest
           imagePullPolicy: IfNotPresent
           command: ["python", "manage.py", "consume_operations_performer", "--poll-interval", "1"]
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sh", "-c", "sleep 5"]
           resources:
             requests:
               cpu: 50m

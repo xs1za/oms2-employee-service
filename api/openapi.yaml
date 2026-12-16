@@ -1484,6 +1484,101 @@ paths:
       x-oms-owner: OMS2
       x-oms-plane: public
       x-oms-api-family: people
+  /v1/people/{personId}/performer-rating/unblock:
+    post:
+      operationId: oms2UnblockPerformerRating
+      summary: OMS2 manually unblock performer rating
+      description: 'Создаёт внутреннее событие manual_unblock в rating_event_inbox и ставит персону в rating_recalc_queue. Рейтинг и booking_blocked меняются только в ближайшем ежедневном пересчёте.
+
+        Access: administrator role only.'
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: personId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/PersonId'
+        description: person_id OMS2
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PerformerRatingUnblockRequest'
+            example:
+              target_rating: 4.0
+              reason: проверка оператором
+      responses:
+        '202':
+          description: Разблокировка поставлена в очередь ежедневного пересчёта
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PerformerRatingUnblockResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: performer_profile_not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-required-roles:
+      - administrator
+      tags:
+      - People
+      x-oms-owner: OMS2
+      x-oms-plane: public
+      x-oms-api-family: people
+  /api/v1/internal/people/{personId}/booking-state:
+    get:
+      operationId: oms2GetPerformerBookingStateInternal
+      summary: OMS2 internal performer booking state for OMS5
+      description: 'Внутренний service-only маршрут OMS5. Проверяет локально подписанный OMS1 service JWT с typ=service, sub=OMS5, aud=OMS5 и scope employees:blocking:read. Пользовательские JWT отклоняются.
+
+        Ответ читается локально из OMS2 без обращения к OMS1.'
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: personId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/PersonId'
+        description: person_id OMS2
+      responses:
+        '200':
+          description: Актуальное состояние рейтинга и блокировки
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InternalBookingState'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: person_not_found or performer_profile_not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-required-service-scopes:
+      - employees:blocking:read
+      tags:
+      - People
+      x-oms-owner: OMS2
+      x-oms-plane: internal
+      x-oms-api-family: people
 components:
   securitySchemes:
     bearerAuth:
@@ -2652,6 +2747,66 @@ components:
           - verified
           - rejected
         verified_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+    PerformerRatingUnblockRequest:
+      type: object
+      required:
+      - target_rating
+      - reason
+      additionalProperties: false
+      properties:
+        target_rating:
+          type: number
+          enum:
+          - 4.0
+          - 2.0
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 255
+    PerformerRatingUnblockResponse:
+      type: object
+      required:
+      - person_id
+      - target_rating
+      - status
+      properties:
+        person_id:
+          $ref: '#/components/schemas/PersonId'
+        target_rating:
+          type: number
+          enum:
+          - 4.0
+          - 2.0
+        status:
+          type: string
+          enum:
+          - pending
+    InternalBookingState:
+      type: object
+      required:
+      - person_id
+      - rating
+      - booking_blocked
+      - block_reason
+      - rating_updated_at
+      properties:
+        person_id:
+          $ref: '#/components/schemas/PersonId'
+        rating:
+          type: number
+          minimum: 0
+          maximum: 5
+        booking_blocked:
+          type: boolean
+        block_reason:
+          type:
+          - string
+          - 'null'
+        rating_updated_at:
           type:
           - string
           - 'null'

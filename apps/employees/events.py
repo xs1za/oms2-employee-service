@@ -12,6 +12,8 @@ from apps.employees.privacy import decrypt_value
 
 ACCESS_TOPIC = "people.access.v1"
 PERFORMER_TOPIC = "people.performer.v1"
+RATING_TOPIC = "people.performer.rating.v1"
+RATING_APPLIED_EVENT = "people.performer.rating_applied.v1"
 
 
 def _enqueue(topic: str, person_id: int, event_type: str, payload: dict) -> IntegrationOutbox:
@@ -141,6 +143,61 @@ def enqueue_performer_profile_changed(
             return None
         payload = _profileless_performer_payload(person)
     return _enqueue(PERFORMER_TOPIC, person.pk, "people.performer_profile.changed", payload)
+
+
+def enqueue_performer_rating_applied(rating_event) -> IntegrationOutbox | None:
+    """Enqueue people.performer.rating_applied.v1 for a booked-shift rating event.
+
+    The Kafka key is assignment_id, so IntegrationOutbox.aggregate_id stores
+    assignment_id and aggregate_version is assigned monotonically per assignment.
+    """
+    from apps.employees.models import IntegrationOutbox
+
+    if not transaction.get_connection().in_atomic_block:
+        raise RuntimeError("Rating events must be enqueued inside the business transaction")
+    if rating_event.assignment_id is None:
+        return None
+
+    aggregate_id = str(rating_event.assignment_id)
+    last_version = (
+        IntegrationOutbox.objects.filter(topic=RATING_TOPIC, aggregate_id=aggregate_id)
+        .order_by("-aggregate_version")
+        .values_list("aggregate_version", flat=True)
+        .first()
+        or 0
+    )
+    version = last_version + 1
+    occurred_at = rating_event.occurred_at.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    inner_payload = {
+        "event_id": str(rating_event.id),
+        "source_event_id": str(rating_event.source_event_id),
+        "person_id": str(rating_event.person_id),
+        "assignment_id": aggregate_id,
+        "shift_id": str(rating_event.shift_id) if rating_event.shift_id else None,
+        "reason": rating_event.reason,
+        "applied_delta": float(rating_event.applied_delta),
+        "occurred_at": occurred_at,
+        "aggregate_version": version,
+    }
+    envelope = {
+        "event_id": str(uuid.uuid4()),
+        "event_type": RATING_APPLIED_EVENT,
+        "schema_version": 1,
+        "occurred_at": occurred_at,
+        "aggregate_type": "assignment",
+        "aggregate_id": aggregate_id,
+        "aggregate_version": version,
+        "payload": inner_payload,
+    }
+    return IntegrationOutbox.objects.create(
+        event_id=envelope["event_id"],
+        topic=RATING_TOPIC,
+        event_type=RATING_APPLIED_EVENT,
+        aggregate_type="assignment",
+        aggregate_id=aggregate_id,
+        aggregate_version=version,
+        payload=envelope,
+    )
 
 
 def enqueue_merge_events(duplicate: Person, canonical: Person, reason_code: str, merged_at) -> tuple[IntegrationOutbox, IntegrationOutbox]:

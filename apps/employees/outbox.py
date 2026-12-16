@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import signal
 import time
 
 from confluent_kafka import Producer
@@ -80,10 +81,28 @@ def dispatch_outbox_once(batch_size: int = 100) -> int:
 
 
 def run_outbox_worker(poll_interval: float = 1.0) -> None:
-    while True:
-        try:
-            if dispatch_outbox_once() == 0:
+    stop = {"requested": False}
+
+    def _handle_term(signum, frame):
+        stop["requested"] = True
+
+    previous_handler = None
+    try:
+        previous_handler = signal.getsignal(signal.SIGTERM)
+        signal.signal(signal.SIGTERM, _handle_term)
+    except (ValueError, OSError):
+        previous_handler = None
+    try:
+        while not stop["requested"]:
+            try:
+                if dispatch_outbox_once() == 0:
+                    time.sleep(poll_interval)
+            except Exception:
+                logger.exception("OMS2 outbox dispatcher iteration failed")
                 time.sleep(poll_interval)
-        except Exception:
-            logger.exception("OMS2 outbox dispatcher iteration failed")
-            time.sleep(poll_interval)
+    finally:
+        if previous_handler is not None:
+            try:
+                signal.signal(signal.SIGTERM, previous_handler)
+            except (ValueError, OSError):
+                pass
