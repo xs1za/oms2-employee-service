@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from django.db import transaction
+from django.db.models import Q as models_Q
 from django.utils import timezone
 
 from apps.employees.events import enqueue_performer_profile_changed
@@ -30,6 +31,97 @@ _PROTECTED_STAGES = {
     PerformerProfile.STAGE_FIRST_SHIFT_COMPLETED,
     PerformerProfile.STAGE_FIFTH_SHIFT_COMPLETED,
 }
+
+
+def compute_missing_documents(person) -> list[str]:
+    passport_exists = PersonDocument.objects.filter(
+        person=person,
+        document_type=PersonDocument.DOC_PASSPORT,
+        status__in=(PersonDocument.STATUS_PENDING, PersonDocument.STATUS_ACTIVE),
+    ).exists()
+    return [] if passport_exists else ["passport"]
+
+
+def _has_pending_documents(person) -> bool:
+    pending_passport = PersonDocument.objects.filter(
+        person=person,
+        document_type=PersonDocument.DOC_PASSPORT,
+        verification_status=PersonDocument.VERIFY_PENDING,
+        status__in=(PersonDocument.STATUS_PENDING, PersonDocument.STATUS_ACTIVE),
+    ).exists()
+    if pending_passport:
+        return True
+    return PersonIdentifier.objects.filter(
+        person=person,
+        status=PersonIdentifier.STATUS_ACTIVE,
+        verification_status=PersonIdentifier.VERIFY_PENDING,
+    ).exists()
+
+
+def _has_rejected_documents(person) -> bool:
+    latest_passport = (
+        PersonDocument.objects.filter(
+            person=person,
+            document_type=PersonDocument.DOC_PASSPORT,
+        )
+        .order_by("-created_at", "-id")
+        .first()
+    )
+    if latest_passport is not None and (
+        latest_passport.status == PersonDocument.STATUS_REJECTED
+        or latest_passport.verification_status == PersonDocument.VERIFY_REJECTED
+    ):
+        return True
+    for identifier_type in (PersonIdentifier.TYPE_INN, PersonIdentifier.TYPE_SNILS):
+        latest_identifier = (
+            PersonIdentifier.objects.filter(person=person, identifier_type=identifier_type)
+            .order_by("-created_at", "-id")
+            .first()
+        )
+        if latest_identifier is not None and latest_identifier.verification_status == PersonIdentifier.VERIFY_REJECTED:
+            return True
+    return False
+
+
+def compute_booking_eligibility(person, profile: PerformerProfile) -> dict:
+    reasons: list[str] = []
+    person_fields_complete = bool(
+        (person.surname or "").strip()
+        and (person.firstname or "").strip()
+        and person.gender in ("M", "F")
+    )
+    profile_active = profile.status == PerformerProfile.STATUS_ACTIVE
+    if not profile_active or not person_fields_complete or not profile.engagement_type:
+        reasons.append("profile_incomplete")
+
+    if not mandatory_documents_ready(person) or _has_pending_documents(person):
+        reasons.append("documents_pending")
+    if _has_rejected_documents(person):
+        reasons.append("documents_rejected")
+    if profile.engagement_type_validation_status != PerformerProfile.VALIDATION_VERIFIED:
+        reasons.append("engagement_type_not_verified")
+    if not profile_active or person.identity_status == person.IDENTITY_MERGED or person.merged_into_id:
+        reasons.append("account_blocked")
+    if profile.booking_blocked:
+        reasons.append("rating_blocked")
+    return {"can_book": not reasons, "reasons": reasons}
+
+
+def compute_documents_status(person) -> str:
+    has_document = PersonDocument.objects.filter(
+        person=person,
+        document_type__in=(PersonDocument.DOC_PASSPORT, PersonDocument.DOC_NAME_CHANGE),
+    ).exists()
+    has_identifier = PersonIdentifier.objects.filter(person=person).exists()
+    if not has_document and not has_identifier:
+        return "none"
+    if mandatory_documents_ready(person):
+        return "verified"
+    if _has_pending_documents(person):
+        return "pending"
+    if _has_rejected_documents(person):
+        return "rejected"
+    return "pending"
 
 
 def mandatory_documents_ready(person) -> bool:
@@ -105,7 +197,12 @@ def _keep_achieved_stage(previous: str, computed: str) -> str:
 
 
 @transaction.atomic
-def recompute_funnel_stage(person_id: int, *, enqueue: bool = True) -> str | None:
+def recompute_funnel_stage(
+    person_id: int,
+    *,
+    enqueue: bool = True,
+    previous_documents_status: str | None = None,
+) -> str | None:
     profile = (
         PerformerProfile.objects.select_for_update()
         .select_related("person")
@@ -116,12 +213,17 @@ def recompute_funnel_stage(person_id: int, *, enqueue: bool = True) -> str | Non
         return None
 
     computed = _keep_achieved_stage(profile.funnel_stage, compute_funnel_stage(profile))
-    if computed != profile.funnel_stage:
+    stage_changed = computed != profile.funnel_stage
+    if stage_changed:
         profile.funnel_stage = computed
         profile.funnel_stage_changed_at = timezone.now()
         profile.save(update_fields=("funnel_stage", "funnel_stage_changed_at", "updated_at"))
-        if enqueue:
-            enqueue_performer_profile_changed(profile.person)
+    documents_status_changed = (
+        previous_documents_status is not None
+        and compute_documents_status(profile.person) != previous_documents_status
+    )
+    if enqueue and (stage_changed or documents_status_changed):
+        enqueue_performer_profile_changed(profile.person)
     return computed
 
 

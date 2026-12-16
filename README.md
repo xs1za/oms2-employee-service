@@ -19,16 +19,22 @@ Django admin доступен через Gateway: `http://ops.oms.test/oms2/admi
 Основные маршруты:
 
 - GET /health, GET /health/live и GET /health/ready; те же пути со слэшем на конце отвечают без редиректа
+- GET /metrics — Prometheus text exposition счётчиков `oms2_performer_registration_total` и `oms2_performer_self_service_request_total` без персональных данных
 - POST /api/v1/people
+- POST /api/v1/people/registration — внутренняя регистрация персоны от OMS1 по service JWT (scope `employees:register`, `aud=OMS2`) с обязательным `Idempotency-Key`
+- GET /api/v1/me/performer-profile — self-service профиль исполнителя с рейтингом и `booking_eligibility`
+- POST /api/v1/me/documents и PUT /api/v1/me/identifiers/{inn|snils} — документы и ИНН/СНИЛС исполнителя
+- PUT /api/v1/me/performer-profile/engagement-type — выбор или смена типа занятости исполнителем
 - GET и PUT /api/v1/people/{personId}/performer-profile
 - POST /api/v1/people/{personId}/performer-profile/engagement-type/verify
+- POST /api/v1/people/{personId}/contacts/{contactId}/verify — подтверждение или отклонение email оператором
 - POST /api/v1/people/{personId}/work-periods и POST /api/v1/work-periods/{workPeriodId}/terminate
 - GET и POST /api/v1/people/{personId}/addresses; POST .../set-primary
 - Документы, идентификаторы, смена юридического имени и merge доступны под /api/v1/people/{personId}/...
 
 API проверяет пользовательский Bearer JWT локально по RS256 и cached JWKS OMS1. Проверяются подпись, `iss=urn:it-spectr:oms1`, `aud=oms-api`, `typ=user`, `exp` и `uid`; service token проверяется теми же ключами и должен иметь scope `employees`. OMS1 `/auth/verify` на каждом запросе не вызывается. Ключи загружаются при старте процесса и обновляются по TTL; при неизвестном `kid` выполняется одно обновление key set. Если холодный кэш пуст и JWKS недоступен, API возвращает `503 auth_keys_unavailable`; при недоступности OMS1 с загруженным ключом запрос продолжает обрабатываться.
 
-Чтение Person, профиля и адресов доступно ролям `manager`, `supervisor` и `administrator`; изменения, документы, идентификаторы, merge, смена имени и периоды работы требуют роль `administrator`. Service callers используют JWT со scope `employees` для чтения.
+Чтение Person, профиля и адресов доступно ролям `manager`, `supervisor` и `administrator`; изменения, документы, идентификаторы, merge, смена имени и периоды работы требуют роль `administrator`. Service callers используют JWT со scope `employees` для чтения. Self-service маршруты `/api/v1/me/*` требуют пользовательский JWT с ролью `performer` и `person_id`; `person_id` берётся только из токена. Внутренняя регистрация принимает только service JWT OMS1 с `aud=OMS2` и scope `employees:register`; пользовательские JWT и другие service scopes отклоняются. Событие `people.performer_profile.changed` содержит `rating`, `rating_updated_at`, `booking_blocked`, `block_reason` и `documents_status`; `email` передаётся только после подтверждения оператором.
 
 ## Kafka
 

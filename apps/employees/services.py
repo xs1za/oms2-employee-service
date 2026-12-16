@@ -222,7 +222,38 @@ def merge_people(
     duplicate_profile = PerformerProfile.objects.select_for_update().filter(person=duplicate).first()
     canonical_profile = PerformerProfile.objects.select_for_update().filter(person=canonical).first()
     if duplicate_profile and canonical_profile:
-        if duplicate_profile.engagement_type != canonical_profile.engagement_type:
+        if canonical_profile.engagement_type is None and duplicate_profile.engagement_type is not None:
+            canonical_profile.engagement_type = duplicate_profile.engagement_type
+            canonical_profile.engagement_type_validation_status = duplicate_profile.engagement_type_validation_status
+            canonical_profile.engagement_type_selected_at = duplicate_profile.engagement_type_selected_at
+            canonical_profile.engagement_type_validated_at = duplicate_profile.engagement_type_validated_at
+            canonical_profile.engagement_type_validated_by_user_id = duplicate_profile.engagement_type_validated_by_user_id
+            canonical_profile.engagement_type_rejection_reason = duplicate_profile.engagement_type_rejection_reason
+            canonical_profile.save(
+                update_fields=(
+                    "engagement_type",
+                    "engagement_type_validation_status",
+                    "engagement_type_selected_at",
+                    "engagement_type_validated_at",
+                    "engagement_type_validated_by_user_id",
+                    "engagement_type_rejection_reason",
+                    "updated_at",
+                )
+            )
+            PerformerEngagementTypeChange.objects.create(
+                person=canonical,
+                previous_engagement_type=None,
+                new_engagement_type=duplicate_profile.engagement_type,
+                previous_validation_status=None,
+                new_validation_status=duplicate_profile.engagement_type_validation_status,
+                change_source=PerformerEngagementTypeChange.SOURCE_MERGE,
+                changed_by_user_id=merged_by_user_id,
+                reason="Person merge",
+            )
+        elif (
+            duplicate_profile.engagement_type != canonical_profile.engagement_type
+            and canonical_profile.engagement_type is not None
+        ):
             PerformerEngagementTypeChange.objects.create(
                 person=canonical,
                 previous_engagement_type=duplicate_profile.engagement_type,

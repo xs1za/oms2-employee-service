@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from django.contrib.gis.db import models as geomodels
 from django.db import models
 from django.db.models import Q
@@ -102,6 +104,8 @@ class PersonContact(models.Model):
     valid_from = models.DateTimeField(null=True, blank=True)
     valid_to = models.DateTimeField(null=True, blank=True)
     verified_at = models.DateTimeField(null=True, blank=True)
+    verified_by_user_id = models.CharField(max_length=36, null=True, blank=True)
+    verification_reason = models.CharField(max_length=255, null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     revoked_at = models.DateTimeField(null=True, blank=True)
 
@@ -165,7 +169,7 @@ class PerformerProfile(models.Model):
 
     person = models.OneToOneField(Person, on_delete=models.PROTECT, related_name="performer_profile")
     status = models.CharField(max_length=16, choices=STATUS_CHOICES, default=STATUS_ACTIVE)
-    engagement_type = models.CharField(max_length=32, choices=ENGAGEMENT_CHOICES)
+    engagement_type = models.CharField(max_length=32, choices=ENGAGEMENT_CHOICES, null=True, blank=True)
     engagement_type_validation_status = models.CharField(
         max_length=16, choices=VALIDATION_CHOICES, default=VALIDATION_PENDING
     )
@@ -181,11 +185,21 @@ class PerformerProfile(models.Model):
     first_shift_completed_at = models.DateTimeField(null=True, blank=True)
     fifth_shift_completed_at = models.DateTimeField(null=True, blank=True)
     source_version = models.BigIntegerField(default=0)
+    rating = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal("4.00"))
+    rating_updated_at = models.DateTimeField(null=True, blank=True)
+    booking_blocked = models.BooleanField(default=False)
+    block_reason = models.CharField(max_length=64, null=True, blank=True)
+    blocked_at = models.DateTimeField(null=True, blank=True)
+    blocked_by_user_id = models.CharField(max_length=36, null=True, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         constraints = [
             models.CheckConstraint(check=Q(completed_shifts_count__gte=0), name="performer_completed_shifts_non_negative_ck"),
+            models.CheckConstraint(
+                check=Q(rating__gte=Decimal("0.00")) & Q(rating__lte=Decimal("5.00")),
+                name="performer_rating_range_ck",
+            ),
         ]
 
 

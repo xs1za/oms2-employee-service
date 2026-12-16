@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 import hashlib
 import json
 import re
@@ -13,9 +14,24 @@ from django.http import HttpRequest, JsonResponse
 from django.utils import timezone as django_timezone
 from django.views.decorators.csrf import csrf_exempt
 
-from apps.employees.auth import READ_ROLES, authorize
+from apps.employees.auth import (
+    READ_ROLES,
+    authorize,
+    authorize_performer,
+    authorize_registration_service,
+)
 from apps.employees.events import enqueue_identity_changed, enqueue_performer_profile_changed
-from apps.employees.funnel import recompute_funnel_stage
+from apps.employees.funnel import (
+    compute_booking_eligibility,
+    compute_documents_status,
+    compute_missing_documents,
+    recompute_funnel_stage,
+)
+from apps.employees.metrics import (
+    log_contract_event,
+    record_registration,
+    record_self_service_request,
+)
 from apps.employees.models import (
     Address,
     ApiIdempotencyRecord,
@@ -80,11 +96,89 @@ def api_endpoint(function):
     return wrapped
 
 
+def self_service_endpoint(endpoint_name: str):
+    def decorator(function):
+        @wraps(function)
+        @csrf_exempt
+        def wrapped(request, *args, **kwargs):
+            request._oms_person_id = None
+            status = 500
+            code = None
+            try:
+                try:
+                    response = function(request, *args, **kwargs)
+                except ApiProblem as problem:
+                    response = _handle(problem)
+                    code = problem.code
+                status = response.status_code
+                return response
+            except Exception:
+                code = "internal_error"
+                raise
+            finally:
+                record_self_service_request(endpoint_name, status)
+                if status >= 500 or status in (400, 404, 409, 422):
+                    log_contract_event(
+                        "oms2_performer_self_service_request",
+                        request=request,
+                        person_id=getattr(request, "_oms_person_id", None),
+                        status=status,
+                        code=code,
+                    )
+
+        return wrapped
+
+    return decorator
+
+
+def registration_endpoint(function):
+    @wraps(function)
+    @csrf_exempt
+    def wrapped(request, *args, **kwargs):
+        request._oms_person_id = None
+        status = 500
+        code = None
+        result = "error"
+        try:
+            try:
+                response = function(request, *args, **kwargs)
+            except ApiProblem as problem:
+                response = _handle(problem)
+                code = problem.code
+            status = response.status_code
+            if status == 201:
+                result = "created"
+            elif status == 409:
+                result = "conflict"
+            elif status == 422:
+                result = "validation_error"
+            elif status == 403:
+                result = "forbidden"
+            elif status == 401:
+                result = "unauthorized"
+            return response
+        except Exception:
+            code = "internal_error"
+            raise
+        finally:
+            record_registration(result)
+            if status >= 500 or status in (400, 404, 409, 422):
+                log_contract_event(
+                    "oms2_performer_registration",
+                    request=request,
+                    person_id=getattr(request, "_oms_person_id", None),
+                    status=status,
+                    code=code,
+                )
+
+    return wrapped
+
+
 def _body(request: HttpRequest) -> dict:
     try:
         value = json.loads(request.body or b"{}")
     except (json.JSONDecodeError, UnicodeDecodeError):
-        raise ApiProblem(400, "invalid_json", "Request body must be valid JSON")
+        raise ApiProblem(422, "validation_error", "Request body must be valid JSON")
     if not isinstance(value, dict):
         raise ApiProblem(422, "validation_error", "JSON body must be an object")
     return value
@@ -179,6 +273,62 @@ def _idempotent(request: HttpRequest, scope: str, payload: dict, operation) -> J
         raise
 
 
+def _registration_idempotent(request: HttpRequest, payload: dict, operation) -> JsonResponse:
+    raw_key = request.headers.get("Idempotency-Key", "")
+    try:
+        key = UUID(raw_key)
+    except (ValueError, AttributeError, TypeError) as exc:
+        raise ApiProblem(422, "validation_error", "Idempotency-Key must be a UUID") from exc
+    body_hash = hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
+    scope = "people:registration"
+
+    try:
+        with transaction.atomic():
+            previous = ApiIdempotencyRecord.objects.select_for_update().filter(key=key, scope=scope).first()
+            if previous:
+                if previous.request_hash != body_hash:
+                    if isinstance(previous.response_body, dict) and previous.response_body.get("person_id"):
+                        request._oms_person_id = str(previous.response_body["person_id"])
+                    raise ApiProblem(409, "idempotency_key_reuse", "Idempotency-Key was already used with a different request")
+                if isinstance(previous.response_body, dict) and previous.response_body.get("person_id"):
+                    request._oms_person_id = str(previous.response_body["person_id"])
+                return JsonResponse(
+                    previous.response_body,
+                    status=previous.response_status,
+                    json_dumps_params={"ensure_ascii": False},
+                )
+            response_body, response_status = operation()
+            if getattr(request, "_oms_person_id", None) is None and isinstance(response_body, dict):
+                response_person_id = response_body.get("person_id")
+                if response_person_id is not None:
+                    request._oms_person_id = str(response_person_id)
+            ApiIdempotencyRecord.objects.create(
+                key=key,
+                scope=scope,
+                request_hash=body_hash,
+                response_status=response_status,
+                response_body=response_body,
+            )
+        return JsonResponse(response_body, status=response_status, json_dumps_params={"ensure_ascii": False})
+    except (IntegrityError, ApiProblem):
+        previous = ApiIdempotencyRecord.objects.filter(key=key, scope=scope).first()
+        if previous and previous.request_hash == body_hash:
+            if isinstance(previous.response_body, dict) and previous.response_body.get("person_id"):
+                request._oms_person_id = str(previous.response_body["person_id"])
+            return JsonResponse(
+                previous.response_body,
+                status=previous.response_status,
+                json_dumps_params={"ensure_ascii": False},
+            )
+        if previous:
+            if isinstance(previous.response_body, dict) and previous.response_body.get("person_id"):
+                request._oms_person_id = str(previous.response_body["person_id"])
+            return _error(409, "idempotency_key_reuse", "Idempotency-Key was already used with a different request")
+        raise
+
+
 def _person_or_404(person_id: int) -> Person:
     try:
         person = Person.objects.get(pk=person_id)
@@ -243,6 +393,128 @@ def _contact_payloads(person: Person, contacts: object) -> list[tuple[str, str]]
         )
         fingerprints.append((contact_type, fingerprint))
     return fingerprints
+
+
+@registration_endpoint
+def register_person(request: HttpRequest) -> JsonResponse:
+    principal, error = authorize_registration_service(request)
+    if error:
+        return error
+    if request.method != "POST":
+        return _error(405, "method_not_allowed", "Only POST is supported")
+    payload = _body(request)
+
+    def operation():
+        surname = _required_string(payload, "surname", 50)
+        firstname = _required_string(payload, "firstname", 50)
+        patronymic = payload.get("patronymic", "")
+        if patronymic is not None and (not isinstance(patronymic, str) or len(patronymic.strip()) > 50):
+            raise ApiProblem(422, "validation_error", "patronymic must be null or a string up to 50 characters")
+        gender = payload.get("gender")
+        if gender is None:
+            gender = "U"
+        if gender not in ("M", "F", "U"):
+            raise ApiProblem(422, "validation_error", "gender must be M, F or U")
+
+        raw_phone = payload.get("phone")
+        if not isinstance(raw_phone, str) or not raw_phone.strip():
+            raise ApiProblem(422, "validation_error", "phone must be a non-empty string")
+        try:
+            phone = normalize_phone(raw_phone.strip())
+        except Exception as exc:
+            raise ApiProblem(422, "invalid_contact", str(exc)) from exc
+
+        raw_email = payload.get("email")
+        email = None
+        if raw_email is not None and raw_email != "":
+            if not isinstance(raw_email, str):
+                raise ApiProblem(422, "validation_error", "email must be a string or null")
+            if len(raw_email.strip()) > 254:
+                raise ApiProblem(422, "invalid_contact", "Email address is invalid")
+            try:
+                email = normalize_email(raw_email)
+            except Exception as exc:
+                raise ApiProblem(422, "invalid_contact", str(exc)) from exc
+
+        phone_fingerprint = lookup_hmac(f"contact:{PersonContact.TYPE_PHONE}", phone)
+        if PersonContact.objects.filter(
+            contact_type=PersonContact.TYPE_PHONE,
+            lookup_hmac=phone_fingerprint,
+            verification_status=PersonContact.VERIFICATION_VERIFIED,
+            status=PersonContact.STATUS_ACTIVE,
+        ).exists():
+            raise ApiProblem(422, "invalid_contact", "Phone is already verified for another person")
+
+        now = django_timezone.now()
+        person = Person.objects.create(
+            surname=surname,
+            firstname=firstname,
+            patronymic=(patronymic or "").strip(),
+            gender=gender,
+            identity_status=Person.IDENTITY_PROVISIONAL,
+            name_version=1,
+        )
+        PersonNameHistory.objects.create(
+            person=person,
+            surname=person.surname,
+            firstname=person.firstname,
+            patronymic=person.patronymic,
+            valid_from=person.created_at or now,
+            valid_to=None,
+            version=1,
+            change_reason="initial",
+            changed_by_user_id=principal.get("user_id"),
+        )
+        try:
+            with transaction.atomic():
+                PersonContact.objects.create(
+                    person=person,
+                    contact_type=PersonContact.TYPE_PHONE,
+                    encrypted_value=encrypt_value(phone),
+                    lookup_hmac=phone_fingerprint,
+                    is_primary=True,
+                    verification_status=PersonContact.VERIFICATION_VERIFIED,
+                    status=PersonContact.STATUS_ACTIVE,
+                    verified_at=now,
+                )
+        except IntegrityError as exc:
+            raise ApiProblem(422, "invalid_contact", "Phone is already verified for another person") from exc
+        if email is not None:
+            PersonContact.objects.create(
+                person=person,
+                contact_type=PersonContact.TYPE_EMAIL,
+                encrypted_value=encrypt_value(email),
+                lookup_hmac=lookup_hmac(f"contact:{PersonContact.TYPE_EMAIL}", email),
+                is_primary=True,
+                verification_status=PersonContact.VERIFICATION_PENDING,
+                status=PersonContact.STATUS_ACTIVE,
+            )
+        profile = PerformerProfile.objects.create(
+            person=person,
+            status=PerformerProfile.STATUS_ACTIVE,
+            engagement_type=None,
+            engagement_type_validation_status=PerformerProfile.VALIDATION_PENDING,
+            engagement_type_selected_at=now,
+            medical_book_status=PerformerProfile.MEDICAL_NONE,
+            funnel_stage=PerformerProfile.STAGE_DOCS_PENDING,
+            funnel_stage_changed_at=now,
+            rating=Decimal("4.00"),
+            booking_blocked=False,
+        )
+        request._oms_person_id = str(person.pk)
+        enqueue_identity_changed(person)
+        enqueue_performer_profile_changed(person)
+        return ({
+            "person_id": str(person.pk),
+            "performer": {
+                "status": "pending_verification",
+                "funnel_stage": profile.funnel_stage,
+                "rating": float(profile.rating),
+                "missing_documents": compute_missing_documents(person),
+            },
+        }, 201)
+
+    return _registration_idempotent(request, payload, operation)
 
 
 def _possible_duplicate_candidates(
@@ -461,6 +733,144 @@ def _profile_projection(person: Person, profile: PerformerProfile) -> tuple:
     )
 
 
+def _self_service_person_id(principal: dict, request: HttpRequest) -> int:
+    person_id = int(principal["person_id"])
+    request._oms_person_id = str(person_id)
+    return person_id
+
+
+def _self_service_locked_person_and_profile(person_id: int) -> tuple[Person, PerformerProfile]:
+    try:
+        person = Person.objects.select_for_update().get(pk=person_id)
+    except Person.DoesNotExist as exc:
+        raise ApiProblem(404, "performer_profile_not_found", "Performer profile was not found") from exc
+    profile = PerformerProfile.objects.select_for_update().filter(person=person).first()
+    if profile is None:
+        raise ApiProblem(404, "performer_profile_not_found", "Performer profile was not found")
+    return person, profile
+
+
+def _primary_active_contact_value(person: Person, contact_type: str) -> str | None:
+    contact = person.contacts.filter(
+        contact_type=contact_type,
+        is_primary=True,
+        status=PersonContact.STATUS_ACTIVE,
+    ).first()
+    return decrypt_value(contact.encrypted_value) if contact else None
+
+
+def _self_service_identifier_summary(identifier: PersonIdentifier) -> dict:
+    return {
+        "identifier_id": str(identifier.pk),
+        "identifier_type": identifier.identifier_type,
+        "country_code": identifier.country_code,
+        "verification_status": identifier.verification_status,
+        "status": identifier.status,
+    }
+
+
+def _self_service_profile_response(person: Person, profile: PerformerProfile) -> dict:
+    documents = list(
+        PersonDocument.objects.filter(
+            person=person,
+            document_type__in=(PersonDocument.DOC_PASSPORT, PersonDocument.DOC_NAME_CHANGE),
+        ).order_by("issued_at", "id")
+    )
+    identifiers = list(PersonIdentifier.objects.filter(person=person).order_by("created_at", "id"))
+    return {
+        "person_id": str(person.pk),
+        "display_name": person.display_name,
+        "phone": _primary_active_contact_value(person, PersonContact.TYPE_PHONE),
+        "email": _primary_active_contact_value(person, PersonContact.TYPE_EMAIL),
+        "engagement_type": profile.engagement_type,
+        "engagement_type_validation_status": profile.engagement_type_validation_status,
+        "medical_book_status": profile.medical_book_status,
+        "funnel_stage": profile.funnel_stage,
+        "rating": float(profile.rating),
+        "rating_max": 5.0,
+        "booking_blocked": profile.booking_blocked,
+        "block_reason": profile.block_reason,
+        "booking_eligibility": compute_booking_eligibility(person, profile),
+        "missing_documents": compute_missing_documents(person),
+        "documents": [_document_summary(document) for document in documents],
+        "identifiers": [_self_service_identifier_summary(identifier) for identifier in identifiers],
+        "updated_at": _iso(profile.updated_at),
+    }
+
+
+@self_service_endpoint("me.performer_profile")
+def me_performer_profile(request: HttpRequest) -> JsonResponse:
+    principal, error = authorize_performer(request)
+    if error:
+        return error
+    if request.method != "GET":
+        return _error(405, "method_not_allowed", "Only GET is supported")
+    person_id = _self_service_person_id(principal, request)
+    person = Person.objects.filter(pk=person_id).first()
+    if person is None:
+        raise ApiProblem(404, "performer_profile_not_found", "Performer profile was not found")
+    profile = PerformerProfile.objects.filter(person=person).first()
+    if profile is None:
+        raise ApiProblem(404, "performer_profile_not_found", "Performer profile was not found")
+    return JsonResponse(_self_service_profile_response(person, profile), json_dumps_params={"ensure_ascii": False})
+
+
+@self_service_endpoint("me.performer_profile.engagement_type")
+def me_engagement_type(request: HttpRequest) -> JsonResponse:
+    principal, error = authorize_performer(request)
+    if error:
+        return error
+    if request.method != "PUT":
+        return _error(405, "method_not_allowed", "Only PUT is supported")
+    person_id = _self_service_person_id(principal, request)
+    payload = _body(request)
+    engagement_type = payload.get("engagement_type")
+    if "engagement_type" not in payload or engagement_type is None:
+        raise ApiProblem(422, "validation_error", "engagement_type is required")
+    if not isinstance(engagement_type, str):
+        raise ApiProblem(422, "validation_error", "engagement_type must be a string")
+    if engagement_type not in (PerformerProfile.ENGAGEMENT_GPH, PerformerProfile.ENGAGEMENT_SELF_EMPLOYED):
+        raise ApiProblem(422, "invalid_engagement_type", "engagement_type must be gph or self_employed")
+    with transaction.atomic():
+        person, profile = _self_service_locked_person_and_profile(person_id)
+        if profile.engagement_type != engagement_type:
+            now = django_timezone.now()
+            PerformerEngagementTypeChange.objects.create(
+                person=person,
+                previous_engagement_type=profile.engagement_type,
+                new_engagement_type=engagement_type,
+                previous_validation_status=profile.engagement_type_validation_status,
+                new_validation_status=PerformerProfile.VALIDATION_PENDING,
+                change_source=PerformerEngagementTypeChange.SOURCE_PROFILE_UPDATE,
+                changed_by_user_id=principal.get("user_id"),
+            )
+            profile.engagement_type = engagement_type
+            profile.engagement_type_validation_status = PerformerProfile.VALIDATION_PENDING
+            profile.engagement_type_selected_at = now
+            profile.engagement_type_validated_at = None
+            profile.engagement_type_validated_by_user_id = None
+            profile.engagement_type_rejection_reason = None
+            profile.save(
+                update_fields=(
+                    "engagement_type",
+                    "engagement_type_validation_status",
+                    "engagement_type_selected_at",
+                    "engagement_type_validated_at",
+                    "engagement_type_validated_by_user_id",
+                    "engagement_type_rejection_reason",
+                    "updated_at",
+                )
+            )
+            recompute_funnel_stage(person.pk, enqueue=False)
+            enqueue_performer_profile_changed(person)
+            profile.refresh_from_db()
+        response = {
+            "engagement_type": profile.engagement_type,
+            "engagement_type_validation_status": profile.engagement_type_validation_status,
+        }
+    return JsonResponse(response, json_dumps_params={"ensure_ascii": False})
+
+
 def _validate_profile_payload(payload: dict) -> tuple[str, str | None, str, str | None]:
     for field in PROFILE_FORBIDDEN_FIELDS:
         if field in payload:
@@ -624,7 +1034,7 @@ def verify_engagement_type(request: HttpRequest, person_id: int) -> JsonResponse
         if profile is None:
             raise ApiProblem(404, "performer_profile_not_found", "Performer profile was not found")
         if not profile.engagement_type:
-            raise ApiProblem(422, "engagement_type_not_selected", "Engagement type must be selected first")
+            raise ApiProblem(409, "engagement_type_not_set", "Engagement type must be selected first")
         if profile.engagement_type_validation_status in (
             PerformerProfile.VALIDATION_VERIFIED,
             PerformerProfile.VALIDATION_REJECTED,
@@ -927,12 +1337,7 @@ def set_primary_address(request: HttpRequest, person_id: int, address_id: int) -
     return JsonResponse(response, json_dumps_params={"ensure_ascii": False})
 
 
-@api_endpoint
-def create_person_document(request: HttpRequest, person_id: int) -> JsonResponse:
-    principal, error = authorize(request, administrator=True)
-    if error:
-        return error
-    payload = _body(request)
+def _validate_document_payload(payload: dict) -> dict:
     document_type = payload.get("document_type")
     if document_type not in (PersonDocument.DOC_PASSPORT, PersonDocument.DOC_NAME_CHANGE):
         raise ApiProblem(422, "invalid_document", "document_type must be passport or name_change_certificate")
@@ -965,29 +1370,80 @@ def create_person_document(request: HttpRequest, person_id: int) -> JsonResponse
         normalized = normalize_document_number(document_type, country_code, raw_number)
     except Exception as exc:
         raise ApiProblem(422, "invalid_document", str(exc)) from exc
-    fingerprint = lookup_hmac(f"document:{country_code}:{document_type}", normalized) if document_type == PersonDocument.DOC_PASSPORT else None
+    fingerprint = (
+        lookup_hmac(f"document:{country_code}:{document_type}", normalized)
+        if document_type == PersonDocument.DOC_PASSPORT
+        else None
+    )
+    return {
+        "document_type": document_type,
+        "country_code": country_code,
+        "passport_kind": passport_kind,
+        "normalized_number": normalized,
+        "fingerprint": fingerprint,
+        "issued_at": issued_at,
+        "valid_from": valid_from,
+        "valid_to": valid_to,
+        "is_primary": is_primary if document_type == PersonDocument.DOC_PASSPORT else False,
+    }
+
+
+def _create_person_document(person: Person, fields: dict) -> PersonDocument:
+    return PersonDocument.objects.create(
+        person=person,
+        document_type=fields["document_type"],
+        passport_kind=fields["passport_kind"],
+        issuing_country_code=fields["country_code"],
+        encrypted_number=encrypt_value(fields["normalized_number"]),
+        lookup_hmac=fields["fingerprint"],
+        verification_status=PersonDocument.VERIFY_PENDING,
+        status=PersonDocument.STATUS_PENDING,
+        issued_at=fields["issued_at"],
+        valid_from=fields["valid_from"],
+        valid_to=fields["valid_to"],
+        is_primary=fields["is_primary"],
+    )
+
+
+@api_endpoint
+def create_person_document(request: HttpRequest, person_id: int) -> JsonResponse:
+    _, error = authorize(request, administrator=True)
+    if error:
+        return error
+    payload = _body(request)
+    fields = _validate_document_payload(payload)
 
     def operation():
         person = _locked_person_or_404(person_id)
         _lock_existing_profile(person)
-        document = PersonDocument.objects.create(
-            person=person,
-            document_type=document_type,
-            passport_kind=passport_kind,
-            issuing_country_code=country_code,
-            encrypted_number=encrypt_value(normalized),
-            lookup_hmac=fingerprint,
-            verification_status=PersonDocument.VERIFY_PENDING,
-            status=PersonDocument.STATUS_PENDING,
-            issued_at=issued_at,
-            valid_from=valid_from,
-            valid_to=valid_to,
-            is_primary=is_primary if document_type == PersonDocument.DOC_PASSPORT else False,
+        previous_documents_status = compute_documents_status(person)
+        document = _create_person_document(person, fields)
+        recompute_funnel_stage(
+            person.pk,
+            enqueue=True,
+            previous_documents_status=previous_documents_status,
         )
-        recompute_funnel_stage(person.pk, enqueue=True)
         return (_document_response(document), 201)
 
     return _idempotent(request, f"person:{person_id}:document:create", payload, operation)
+
+
+@self_service_endpoint("me.documents")
+def me_documents(request: HttpRequest) -> JsonResponse:
+    principal, error = authorize_performer(request)
+    if error:
+        return error
+    if request.method != "POST":
+        return _error(405, "method_not_allowed", "Only POST is supported")
+    person_id = _self_service_person_id(principal, request)
+    payload = _body(request)
+    fields = _validate_document_payload(payload)
+    with transaction.atomic():
+        person, _ = _self_service_locked_person_and_profile(person_id)
+        document = _create_person_document(person, fields)
+        recompute_funnel_stage(person.pk, enqueue=False)
+        enqueue_performer_profile_changed(person)
+    return JsonResponse(_document_summary(document), status=201, json_dumps_params={"ensure_ascii": False})
 
 
 def _document_response(document: PersonDocument) -> dict:
@@ -1028,6 +1484,7 @@ def verify_person_document(request: HttpRequest, person_id: int, document_id: in
             return JsonResponse(_document_verification_response(document, principal), status=200)
         if document.verification_status != PersonDocument.VERIFY_PENDING:
             raise ApiProblem(409, "document_not_verified", "Document has already received a verification decision")
+        previous_documents_status = compute_documents_status(person)
         if decision == PersonDocument.VERIFY_VERIFIED and document.document_type == PersonDocument.DOC_PASSPORT:
             duplicate = PersonDocument.objects.filter(
                 document_type=PersonDocument.DOC_PASSPORT,
@@ -1059,7 +1516,11 @@ def verify_person_document(request: HttpRequest, person_id: int, document_id: in
         ):
             person.identity_status = Person.IDENTITY_VERIFIED
             person.save(update_fields=("identity_status",))
-        recompute_funnel_stage(person.pk, enqueue=True)
+        recompute_funnel_stage(
+            person.pk,
+            enqueue=True,
+            previous_documents_status=previous_documents_status,
+        )
         return JsonResponse(_document_verification_response(document, principal), status=200)
 
 
@@ -1095,6 +1556,7 @@ def create_person_identifier(request: HttpRequest, person_id: int) -> JsonRespon
     def operation():
         person = _locked_person_or_404(person_id)
         _lock_existing_profile(person)
+        previous_documents_status = compute_documents_status(person)
         identifier = PersonIdentifier.objects.create(
             person=person,
             identifier_type=identifier_type,
@@ -1104,10 +1566,66 @@ def create_person_identifier(request: HttpRequest, person_id: int) -> JsonRespon
             verification_status=PersonIdentifier.VERIFY_PENDING,
             status=PersonIdentifier.STATUS_ACTIVE,
         )
-        recompute_funnel_stage(person.pk, enqueue=True)
+        recompute_funnel_stage(
+            person.pk,
+            enqueue=True,
+            previous_documents_status=previous_documents_status,
+        )
         return (_identifier_response(identifier), 201)
 
     return _idempotent(request, f"person:{person_id}:identifier:create", payload, operation)
+
+
+@self_service_endpoint("me.identifiers")
+def me_identifiers(request: HttpRequest, identifier_type: str) -> JsonResponse:
+    principal, error = authorize_performer(request)
+    if error:
+        return error
+    if request.method != "PUT":
+        return _error(405, "method_not_allowed", "Only PUT is supported")
+    person_id = _self_service_person_id(principal, request)
+    if identifier_type not in (PersonIdentifier.TYPE_INN, PersonIdentifier.TYPE_SNILS):
+        raise ApiProblem(422, "invalid_identifier", "identifier_type must be inn or snils")
+    payload = _body(request)
+    country_code = payload.get("country_code", "RU")
+    if country_code != "RU":
+        raise ApiProblem(422, "invalid_identifier", "country_code must be RU for INN/SNILS in this API version")
+    raw_value = _required_string(payload, "identifier_value", 32)
+    try:
+        normalized = normalize_document_number(identifier_type, country_code, raw_value)
+    except Exception as exc:
+        raise ApiProblem(422, "invalid_identifier", str(exc)) from exc
+    fingerprint = lookup_hmac(f"identifier:{country_code}:{identifier_type}", normalized)
+
+    with transaction.atomic():
+        person, _ = _self_service_locked_person_and_profile(person_id)
+        now = django_timezone.now()
+        list(
+            PersonIdentifier.objects.select_for_update()
+            .filter(
+                person=person,
+                identifier_type=identifier_type,
+                status=PersonIdentifier.STATUS_ACTIVE,
+            )
+            .order_by("id")
+        )
+        PersonIdentifier.objects.filter(
+            person=person,
+            identifier_type=identifier_type,
+            status=PersonIdentifier.STATUS_ACTIVE,
+        ).update(status=PersonIdentifier.STATUS_REVOKED, revoked_at=now)
+        identifier = PersonIdentifier.objects.create(
+            person=person,
+            identifier_type=identifier_type,
+            country_code=country_code,
+            encrypted_value=encrypt_value(normalized),
+            lookup_hmac=fingerprint,
+            verification_status=PersonIdentifier.VERIFY_PENDING,
+            status=PersonIdentifier.STATUS_ACTIVE,
+        )
+        recompute_funnel_stage(person.pk, enqueue=False)
+        enqueue_performer_profile_changed(person)
+    return JsonResponse(_self_service_identifier_summary(identifier), status=200, json_dumps_params={"ensure_ascii": False})
 
 
 def _identifier_response(identifier: PersonIdentifier) -> dict:
@@ -1149,6 +1667,7 @@ def verify_person_identifier(request: HttpRequest, person_id: int, identifier_id
                 return JsonResponse(_identifier_verification_response(identifier, submitted_person, principal, "new_identifier", None), status=200)
             raise ApiProblem(409, "identifier_identity_conflict", "Identifier already has a different verification decision")
 
+        previous_documents_status = compute_documents_status(submitted_person)
         now = django_timezone.now()
         if decision == PersonIdentifier.VERIFY_REJECTED:
             identifier.verification_status = PersonIdentifier.VERIFY_REJECTED
@@ -1158,7 +1677,11 @@ def verify_person_identifier(request: HttpRequest, person_id: int, identifier_id
             identifier.verification_source = verification_method
             identifier.revoked_at = now
             identifier.save(update_fields=("verification_status", "status", "verified_at", "verified_by_user_id", "verification_source", "revoked_at"))
-            recompute_funnel_stage(submitted_person.pk, enqueue=True)
+            recompute_funnel_stage(
+                submitted_person.pk,
+                enqueue=True,
+                previous_documents_status=previous_documents_status,
+            )
             return JsonResponse(_identifier_verification_response(identifier, submitted_person, principal, "new_identifier", None), status=200)
 
         match = PersonIdentifier.objects.select_for_update().filter(
@@ -1209,7 +1732,11 @@ def verify_person_identifier(request: HttpRequest, person_id: int, identifier_id
         if submitted_person.identity_status == Person.IDENTITY_PROVISIONAL:
             submitted_person.identity_status = Person.IDENTITY_VERIFIED
             submitted_person.save(update_fields=("identity_status",))
-        recompute_funnel_stage(submitted_person.pk, enqueue=True)
+        recompute_funnel_stage(
+            submitted_person.pk,
+            enqueue=True,
+            previous_documents_status=previous_documents_status,
+        )
         return JsonResponse(_identifier_verification_response(identifier, submitted_person, principal, "new_identifier", None), status=200)
 
 
@@ -1260,6 +1787,7 @@ def replace_person_document(request: HttpRequest, person_id: int, document_id: i
         if old_doc.pk == new_doc.pk or effective_at.date() < old_doc.valid_from:
             raise ApiProblem(422, "replacement_document_invalid", "Replacement passport or effective date is invalid")
         was_primary = old_doc.is_primary
+        previous_documents_status = compute_documents_status(person)
         old_doc.status = PersonDocument.STATUS_REPLACED
         old_doc.valid_to = effective_at.date()
         old_doc.replaced_by_document = new_doc
@@ -1268,7 +1796,11 @@ def replace_person_document(request: HttpRequest, person_id: int, document_id: i
         if was_primary:
             new_doc.is_primary = True
             new_doc.save(update_fields=("is_primary", "updated_at"))
-        recompute_funnel_stage(person.pk, enqueue=True)
+        recompute_funnel_stage(
+            person.pk,
+            enqueue=True,
+            previous_documents_status=previous_documents_status,
+        )
         response_body = {
             "old_document_id": str(old_doc.pk), "replacement_document_id": str(new_doc.pk),
             "old_status": old_doc.status, "new_status": new_doc.status, "effective_at": _iso(effective_at),
@@ -1343,6 +1875,58 @@ def change_legal_name(request: HttpRequest, person_id: int) -> JsonResponse:
         }, 200)
 
     return _idempotent(request, f"person:{person_id}:legal-name-change", payload, operation)
+
+
+@api_endpoint
+def verify_person_contact(request: HttpRequest, person_id: int, contact_id: int) -> JsonResponse:
+    principal, error = authorize(request, administrator=True)
+    if error:
+        return error
+    payload = _body(request)
+    decision = payload.get("decision")
+    if decision not in (PersonContact.VERIFICATION_VERIFIED, PersonContact.VERIFICATION_REJECTED):
+        raise ApiProblem(422, "validation_error", "decision must be verified or rejected")
+    reason = _required_string(payload, "reason", 255)
+
+    with transaction.atomic():
+        try:
+            person = Person.objects.select_for_update().get(pk=person_id)
+        except Person.DoesNotExist as exc:
+            raise ApiProblem(404, "contact_not_found", "Contact was not found") from exc
+        try:
+            contact = PersonContact.objects.select_for_update().get(
+                pk=contact_id,
+                person=person,
+                contact_type=PersonContact.TYPE_EMAIL,
+            )
+        except PersonContact.DoesNotExist as exc:
+            raise ApiProblem(404, "contact_not_found", "Contact was not found") from exc
+        _lock_existing_profile(person)
+        if contact.verification_status == decision:
+            return JsonResponse(_contact_verification_response(contact), json_dumps_params={"ensure_ascii": False})
+        if contact.verification_status in (
+            PersonContact.VERIFICATION_VERIFIED,
+            PersonContact.VERIFICATION_REJECTED,
+        ):
+            raise ApiProblem(409, "contact_already_decided", "Email contact already has a different decision")
+        now = django_timezone.now()
+        contact.verification_status = decision
+        contact.verified_at = now if decision == PersonContact.VERIFICATION_VERIFIED else None
+        contact.verified_by_user_id = principal.get("user_id")
+        contact.verification_reason = reason
+        contact.save(
+            update_fields=("verification_status", "verified_at", "verified_by_user_id", "verification_reason")
+        )
+        enqueue_performer_profile_changed(person, allow_missing_profile=True)
+    return JsonResponse(_contact_verification_response(contact), json_dumps_params={"ensure_ascii": False})
+
+
+def _contact_verification_response(contact: PersonContact) -> dict:
+    return {
+        "contact_id": str(contact.pk),
+        "verification_status": contact.verification_status,
+        "verified_at": _iso(contact.verified_at),
+    }
 
 
 def _merge_response(duplicate: Person, canonical: Person, merged_at: datetime) -> dict:
