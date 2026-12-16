@@ -1258,6 +1258,232 @@ paths:
       x-oms-owner: OMS2
       x-oms-plane: public
       x-oms-api-family: people
+  /v1/me/performer-profile:
+    get:
+      operationId: oms2GetMePerformerProfile
+      summary: OMS2 get own performer profile
+      description: 'Self-service профиль исполнителя с рейтингом, документами и причинами недопуска к бронированию. person_id берётся только из проверенного JWT исполнителя.'
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Профиль исполнителя
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MePerformerProfile'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: performer_profile_not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-required-roles:
+      - performer
+      tags:
+      - People
+      x-oms-owner: OMS2
+      x-oms-plane: public
+      x-oms-api-family: performer_self_service
+  /v1/me/documents:
+    post:
+      operationId: oms2CreateMeDocument
+      summary: OMS2 add own identity document
+      description: 'Исполнитель добавляет метаданные документа без сканов. Номер шифруется и не возвращается; документ ожидает проверки оператором.'
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DocumentCreate'
+      responses:
+        '201':
+          description: Документ создан
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeDocument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: performer_profile_not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-required-roles:
+      - performer
+      tags:
+      - Documents
+      x-oms-owner: OMS2
+      x-oms-plane: public
+      x-oms-api-family: performer_self_service
+  /v1/me/identifiers/{identifierType}:
+    put:
+      operationId: oms2UpsertMeIdentifier
+      summary: OMS2 add or replace own INN or SNILS
+      description: 'Создаёт или заменяет активный идентификатор исполнителя. Предыдущий активный идентификатор того же типа переводится в revoked, новый ожидает проверки.'
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: identifierType
+        in: path
+        required: true
+        schema:
+          type: string
+          enum:
+          - inn
+          - snils
+        description: Тип идентификатора
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MeIdentifierUpsert'
+      responses:
+        '200':
+          description: Идентификатор сохранён
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeIdentifier'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: performer_profile_not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-required-roles:
+      - performer
+      tags:
+      - Identifiers
+      x-oms-owner: OMS2
+      x-oms-plane: public
+      x-oms-api-family: performer_self_service
+  /v1/me/performer-profile/engagement-type:
+    put:
+      operationId: oms2UpdateMeEngagementType
+      summary: OMS2 select or change own engagement type
+      description: 'Устанавливает тип занятости исполнителя и переводит его проверку в pending. Повтор того же значения идемпотентен.'
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MeEngagementTypeUpdate'
+      responses:
+        '200':
+          description: Тип занятости выбран
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeEngagementTypeUpdated'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: performer_profile_not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-required-roles:
+      - performer
+      tags:
+      - People
+      x-oms-owner: OMS2
+      x-oms-plane: public
+      x-oms-api-family: performer_self_service
+  /v1/people/{personId}/contacts/{contactId}/verify:
+    post:
+      operationId: oms2VerifyPersonContact
+      summary: OMS2 verify or reject person email contact
+      description: 'Оператор подтверждает или отклоняет основной email контакта. Только подтверждённый email передаётся в событии people.performer.v1.'
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: personId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/PersonId'
+        description: person_id OMS2
+      - name: contactId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/PersonId'
+        description: contact_id OMS2
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ContactVerify'
+      responses:
+        '200':
+          description: Решение по контакту сохранено
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContactVerification'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: contact_not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: contact_already_decided
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-required-roles:
+      - administrator
+      tags:
+      - People
+      x-oms-owner: OMS2
+      x-oms-plane: public
+      x-oms-api-family: people
 components:
   securitySchemes:
     bearerAuth:
@@ -2178,6 +2404,258 @@ components:
       - PERFORMER_FIFTH_SHIFT_COMPLETED
       - PERFORMER_PROFILE_DELETED
       description: PERFORMER_BLANK не хранится в профиле и используется в отчётах и проекции OMS5.
+    BookingEligibility:
+      type: object
+      required:
+      - can_book
+      - reasons
+      properties:
+        can_book:
+          type: boolean
+        reasons:
+          type: array
+          items:
+            type: string
+            enum:
+            - profile_incomplete
+            - documents_pending
+            - documents_rejected
+            - engagement_type_not_verified
+            - account_blocked
+            - rating_blocked
+    MeDocument:
+      type: object
+      required:
+      - document_id
+      - document_type
+      - issuing_country_code
+      - verification_status
+      - status
+      - issued_at
+      - is_primary
+      properties:
+        document_id:
+          $ref: '#/components/schemas/PersonId'
+        document_type:
+          type: string
+          enum:
+          - passport
+          - name_change_certificate
+        passport_kind:
+          type:
+          - string
+          - 'null'
+          enum:
+          - national
+          - foreign
+          - other
+          - null
+        issuing_country_code:
+          type: string
+        verification_status:
+          type: string
+          enum:
+          - pending
+          - verified
+          - rejected
+        status:
+          type: string
+          enum:
+          - pending_verification
+          - active
+          - expired
+          - replaced
+          - revoked
+          - rejected
+        issued_at:
+          type: string
+          format: date
+        valid_from:
+          type:
+          - string
+          - 'null'
+          format: date
+        valid_to:
+          type:
+          - string
+          - 'null'
+          format: date
+        is_primary:
+          type: boolean
+    MeIdentifier:
+      type: object
+      required:
+      - identifier_id
+      - identifier_type
+      - country_code
+      - verification_status
+      - status
+      properties:
+        identifier_id:
+          $ref: '#/components/schemas/PersonId'
+        identifier_type:
+          type: string
+          enum:
+          - inn
+          - snils
+        country_code:
+          type: string
+        verification_status:
+          type: string
+          enum:
+          - pending
+          - verified
+          - rejected
+        status:
+          type: string
+          enum:
+          - active
+          - merged
+          - revoked
+    MeIdentifierUpsert:
+      type: object
+      required:
+      - identifier_value
+      additionalProperties: false
+      properties:
+        identifier_value:
+          type: string
+          minLength: 1
+          maxLength: 32
+        country_code:
+          type: string
+          enum:
+          - RU
+          default: RU
+    MeEngagementTypeUpdate:
+      type: object
+      required:
+      - engagement_type
+      additionalProperties: false
+      properties:
+        engagement_type:
+          $ref: '#/components/schemas/EngagementType'
+    MeEngagementTypeUpdated:
+      type: object
+      required:
+      - engagement_type
+      - engagement_type_validation_status
+      properties:
+        engagement_type:
+          $ref: '#/components/schemas/EngagementType'
+        engagement_type_validation_status:
+          $ref: '#/components/schemas/EngagementTypeValidationStatus'
+    MePerformerProfile:
+      type: object
+      required:
+      - person_id
+      - display_name
+      - phone
+      - email
+      - engagement_type
+      - engagement_type_validation_status
+      - medical_book_status
+      - funnel_stage
+      - rating
+      - rating_max
+      - booking_blocked
+      - block_reason
+      - booking_eligibility
+      - missing_documents
+      - documents
+      - identifiers
+      - updated_at
+      properties:
+        person_id:
+          $ref: '#/components/schemas/PersonId'
+        display_name:
+          type: string
+        phone:
+          type:
+          - string
+          - 'null'
+        email:
+          type:
+          - string
+          - 'null'
+        engagement_type:
+          oneOf:
+          - $ref: '#/components/schemas/EngagementType'
+          - type: 'null'
+        engagement_type_validation_status:
+          $ref: '#/components/schemas/EngagementTypeValidationStatus'
+        medical_book_status:
+          $ref: '#/components/schemas/MedicalBookStatus'
+        funnel_stage:
+          $ref: '#/components/schemas/FunnelStage'
+        rating:
+          type: number
+          minimum: 0
+          maximum: 5
+        rating_max:
+          type: number
+          enum:
+          - 5
+        booking_blocked:
+          type: boolean
+        block_reason:
+          type:
+          - string
+          - 'null'
+        booking_eligibility:
+          $ref: '#/components/schemas/BookingEligibility'
+        missing_documents:
+          type: array
+          items:
+            type: string
+            enum:
+            - passport
+        documents:
+          type: array
+          items:
+            $ref: '#/components/schemas/MeDocument'
+        identifiers:
+          type: array
+          items:
+            $ref: '#/components/schemas/MeIdentifier'
+        updated_at:
+          type: string
+          format: date-time
+    ContactVerify:
+      type: object
+      required:
+      - decision
+      - reason
+      additionalProperties: false
+      properties:
+        decision:
+          type: string
+          enum:
+          - verified
+          - rejected
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 255
+    ContactVerification:
+      type: object
+      required:
+      - contact_id
+      - verification_status
+      - verified_at
+      properties:
+        contact_id:
+          $ref: '#/components/schemas/PersonId'
+        verification_status:
+          type: string
+          enum:
+          - verified
+          - rejected
+        verified_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
   responses:
     Unauthorized:
       description: Unauthorized

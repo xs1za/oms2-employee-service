@@ -13,7 +13,13 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from django.test import RequestFactory, SimpleTestCase, override_settings
 
 from apps.employees import auth
-from apps.employees.auth import READ_ROLES, authorize, verified_principal
+from apps.employees.auth import (
+    READ_ROLES,
+    authorize,
+    authorize_performer,
+    authorize_registration_service,
+    verified_principal,
+)
 from jwt.algorithms import RSAAlgorithm
 
 
@@ -288,3 +294,68 @@ class LocalJwtValidationTest(SimpleTestCase):
         self.assertIsNone(principal)
         self.assertEqual(error.status_code, 401)
         self.assertEqual(self.error_code(error), "invalid_token")
+
+    def test_service_registration_token_uses_oms2_audience_and_register_scope(self):
+        self.warm_cache()
+        claims = self.claims(
+            typ="service",
+            sub="OMS1",
+            aud="OMS2",
+            scopes=["employees:register"],
+            roles=[],
+        )
+        claims.pop("uid")
+        token = jwt.encode(claims, self.private_pem, algorithm="RS256", headers={"kid": "kid-1"})
+        principal, error = authorize_registration_service(self.request(token))
+        self.assertIsNone(error)
+        self.assertEqual(principal["type"], "service")
+        self.assertEqual(principal["subject"], "OMS1")
+
+        missing_scope = self.claims(typ="service", sub="OMS1", aud="OMS2", scopes=["employees"], roles=[])
+        missing_scope.pop("uid")
+        token = jwt.encode(missing_scope, self.private_pem, algorithm="RS256", headers={"kid": "kid-1"})
+        principal, error = authorize_registration_service(self.request(token))
+        self.assertIsNone(principal)
+        self.assertEqual(error.status_code, 403)
+        self.assertEqual(self.error_code(error), "scope_required")
+
+        user_admin_token = self.token(roles=["administrator"])
+        principal, error = authorize_registration_service(self.request(user_admin_token))
+        self.assertIsNone(principal)
+        self.assertEqual(error.status_code, 403)
+        self.assertEqual(self.error_code(error), "scope_required")
+
+        wrong_audience_service = self.claims(typ="service", sub="OMS1", aud="oms-api", scopes=["employees:register"], roles=[])
+        wrong_audience_service.pop("uid")
+        token = jwt.encode(wrong_audience_service, self.private_pem, algorithm="RS256", headers={"kid": "kid-1"})
+        principal, error = authorize_registration_service(self.request(token))
+        self.assertIsNone(principal)
+        self.assertEqual(error.status_code, 401)
+        self.assertEqual(self.error_code(error), "invalid_token")
+
+    def test_performer_authorization_requires_role_and_person_id(self):
+        with patch(
+            "apps.employees.auth.verified_principal",
+            return_value=({"type": "user", "roles": ["manager"], "person_id": "1234"}, None),
+        ):
+            principal, error = authorize_performer(None)
+        self.assertIsNone(principal)
+        self.assertEqual(error.status_code, 403)
+        self.assertEqual(self.error_code(error), "performer_role_required")
+
+        with patch(
+            "apps.employees.auth.verified_principal",
+            return_value=({"type": "user", "roles": ["performer"]}, None),
+        ):
+            principal, error = authorize_performer(None)
+        self.assertIsNone(principal)
+        self.assertEqual(error.status_code, 403)
+        self.assertEqual(self.error_code(error), "performer_account_not_linked")
+
+        with patch(
+            "apps.employees.auth.verified_principal",
+            return_value=({"type": "user", "roles": ["performer"], "person_id": "1234"}, None),
+        ):
+            principal, error = authorize_performer(None)
+        self.assertIsNone(error)
+        self.assertEqual(principal["person_id"], "1234")

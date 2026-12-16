@@ -76,7 +76,10 @@ def _primary_contact_values(person: Person) -> tuple[str | None, str | None]:
 
 
 def performer_profile_payload(person: Person) -> dict | None:
-    profile = getattr(person, "performer_profile", None)
+    from apps.employees.funnel import compute_documents_status
+    from apps.employees.models import PerformerProfile
+
+    profile = PerformerProfile.objects.filter(person=person).first()
     if profile is None:
         return None
     email, phone = _primary_contact_values(person)
@@ -91,13 +94,52 @@ def performer_profile_payload(person: Person) -> dict | None:
         "display_name": person.display_name,
         "email": email,
         "phone": phone,
+        "rating": float(profile.rating),
+        "rating_updated_at": (
+            profile.rating_updated_at.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+            if profile.rating_updated_at
+            else None
+        ),
+        "booking_blocked": profile.booking_blocked,
+        "block_reason": profile.block_reason,
+        "documents_status": compute_documents_status(person),
     }
 
 
-def enqueue_performer_profile_changed(person: Person) -> IntegrationOutbox | None:
+def _profileless_performer_payload(person: Person) -> dict:
+    from apps.employees.funnel import compute_documents_status
+    from apps.employees.models import PerformerProfile
+
+    email, phone = _primary_contact_values(person)
+    return {
+        "person_id": str(person.pk),
+        "profile_status": PerformerProfile.STATUS_INACTIVE,
+        "engagement_type": None,
+        "engagement_type_validation_status": PerformerProfile.VALIDATION_PENDING,
+        "medical_book_status": PerformerProfile.MEDICAL_NONE,
+        "funnel_stage": None,
+        "completed_shifts_count": 0,
+        "display_name": person.display_name,
+        "email": email,
+        "phone": phone,
+        "rating": 4.0,
+        "rating_updated_at": None,
+        "booking_blocked": False,
+        "block_reason": None,
+        "documents_status": compute_documents_status(person),
+    }
+
+
+def enqueue_performer_profile_changed(
+    person: Person,
+    *,
+    allow_missing_profile: bool = False,
+) -> IntegrationOutbox | None:
     payload = performer_profile_payload(person)
     if payload is None:
-        return None
+        if not allow_missing_profile:
+            return None
+        payload = _profileless_performer_payload(person)
     return _enqueue(PERFORMER_TOPIC, person.pk, "people.performer_profile.changed", payload)
 
 

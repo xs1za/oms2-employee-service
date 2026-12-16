@@ -23,6 +23,11 @@ EXPECTED_OPERATIONS = {
     "oms2VerifyPersonIdentifier",
     "oms2ChangeLegalName",
     "oms2MergePeople",
+    "oms2GetMePerformerProfile",
+    "oms2CreateMeDocument",
+    "oms2UpsertMeIdentifier",
+    "oms2UpdateMeEngagementType",
+    "oms2VerifyPersonContact",
 }
 
 VERBS = {"get", "post", "put", "patch", "delete", "head", "options", "trace"}
@@ -60,6 +65,11 @@ class PeopleOpenApiTest(SimpleTestCase):
             "/v1/people/{personId}/identifiers/{identifierId}/verify",
             "/v1/people/{personId}/legal-name-changes",
             "/v1/people/{duplicatePersonId}/merge",
+            "/v1/me/performer-profile",
+            "/v1/me/documents",
+            "/v1/me/identifiers/{identifierType}",
+            "/v1/me/performer-profile/engagement-type",
+            "/v1/people/{personId}/contacts/{contactId}/verify",
         }
         self.assertEqual(set(self.document["paths"]), expected_paths)
 
@@ -67,7 +77,8 @@ class PeopleOpenApiTest(SimpleTestCase):
             with self.subTest(path=path, method=method):
                 self.assertEqual(operation["x-oms-owner"], "OMS2")
                 self.assertEqual(operation["x-oms-plane"], "public")
-                self.assertEqual(operation["x-oms-api-family"], "people")
+                expected_family = "performer_self_service" if path.startswith("/v1/me") else "people"
+                self.assertEqual(operation["x-oms-api-family"], expected_family)
                 self.assertTrue(path.startswith("/v1/"))
                 self.assertTrue(operation["operationId"].startswith("oms2"))
                 self.assertEqual(len(operation["tags"]), 1)
@@ -102,6 +113,25 @@ class PeopleOpenApiTest(SimpleTestCase):
                     walk(child)
 
         walk(self.document)
+
+    def test_internal_registration_path_is_not_published(self):
+        serialized = OPENAPI_PATH.read_text(encoding="utf-8")
+        self.assertNotIn("/api/v1/people/registration", serialized)
+        self.assertNotIn("/v1/people/registration", serialized)
+
+    def test_self_service_operations_require_performer_jwt(self):
+        for path in (
+            "/v1/me/performer-profile",
+            "/v1/me/documents",
+            "/v1/me/identifiers/{identifierType}",
+            "/v1/me/performer-profile/engagement-type",
+        ):
+            for operation in self.document["paths"][path].values():
+                self.assertEqual(operation["security"], [{"bearerAuth": []}])
+                self.assertEqual(operation["x-required-roles"], ["performer"])
+
+        contact_verify = self.document["paths"]["/v1/people/{personId}/contacts/{contactId}/verify"]["post"]
+        self.assertEqual(contact_verify["x-required-roles"], ["administrator"])
 
     def test_legacy_employees_api_and_personnel_number_are_absent(self):
         serialized = OPENAPI_PATH.read_text(encoding="utf-8")

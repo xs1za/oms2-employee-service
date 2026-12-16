@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 import time
 from urllib.error import HTTPError, URLError
@@ -171,6 +172,7 @@ def _principal_from_claims(claims: dict) -> dict:
         "active": True,
         "subject": claims.get("sub"),
         "type": token_type,
+        "audience": claims.get("aud"),
         "scopes": scopes,
         "roles": roles,
         "user_id": user_id,
@@ -185,7 +187,11 @@ def _principal_from_claims(claims: dict) -> dict:
     return principal
 
 
-def verified_principal(request: HttpRequest) -> tuple[dict | None, JsonResponse | None]:
+def verified_principal(
+    request: HttpRequest,
+    *,
+    audience: str | list[str] | tuple[str, ...] | None = None,
+) -> tuple[dict | None, JsonResponse | None]:
     authorization = request.headers.get("Authorization", "")
     if not authorization.startswith("Bearer "):
         return None, _invalid_token("Bearer token is required")
@@ -218,7 +224,7 @@ def verified_principal(request: HttpRequest) -> tuple[dict | None, JsonResponse 
             token,
             key=key,
             algorithms=["RS256"],
-            audience=settings.OMS1_JWT_AUDIENCE,
+            audience=audience if audience is not None else settings.OMS1_JWT_AUDIENCE,
             issuer=settings.OMS1_JWT_ISSUER,
             options={"require": ["exp", "iss", "aud", "typ"]},
         )
@@ -265,4 +271,50 @@ def authorize(
 
     if not ((is_user and "administrator" in user_roles) or (is_service and scope in scopes)):
         return None, JsonResponse({"detail": {"code": "scope_required", "message": f"Required scope: {scope}"}}, status=403)
+    return principal, None
+
+
+def _forbidden(code: str, message: str) -> JsonResponse:
+    return JsonResponse({"detail": {"code": code, "message": message}}, status=403)
+
+
+def authorize_performer(request: HttpRequest) -> tuple[dict | None, JsonResponse | None]:
+    """Authorize performer self-service calls with a user JWT (aud=oms-api)."""
+    principal, error = verified_principal(request)
+    if error:
+        return None, error
+    roles = set(principal.get("roles") or [])
+    if principal.get("type") != "user" or "performer" not in roles:
+        return None, _forbidden("performer_role_required", "Performer role is required")
+    person_id = principal.get("person_id")
+    if person_id is None or not re.fullmatch(r"[1-9][0-9]*", str(person_id)):
+        return None, _forbidden("performer_account_not_linked", "Performer account is not linked to a person")
+    principal["person_id"] = str(person_id)
+    return principal, None
+
+
+def _audience_includes(value, expected: str) -> bool:
+    if isinstance(value, str):
+        return value == expected
+    if isinstance(value, (list, tuple, set)):
+        return expected in value
+    return False
+
+
+def authorize_registration_service(request: HttpRequest) -> tuple[dict | None, JsonResponse | None]:
+    """Authorize OMS1 service registration with aud=OMS2 and employees:register."""
+    service_audience = getattr(settings, "OMS2_SERVICE_JWT_AUDIENCE", "OMS2")
+    principal, error = verified_principal(
+        request,
+        audience=[settings.OMS1_JWT_AUDIENCE, service_audience],
+    )
+    if error:
+        return None, error
+    if principal.get("type") != "service" or principal.get("subject") != "OMS1":
+        return None, _forbidden("scope_required", "Required scope: employees:register")
+    if not _audience_includes(principal.get("audience"), service_audience):
+        return None, _invalid_token("Token audience is invalid for this endpoint")
+    scopes = set(principal.get("scopes") or [])
+    if "employees:register" not in scopes:
+        return None, _forbidden("scope_required", "Required scope: employees:register")
     return principal, None
