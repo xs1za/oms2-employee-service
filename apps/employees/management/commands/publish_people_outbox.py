@@ -3,7 +3,7 @@ import time
 
 from django.core.management.base import BaseCommand
 
-from apps.employees.outbox import dispatch_outbox_once
+from apps.employees.outbox import dispatch_outbox_once, run_outbox_worker
 
 logger = logging.getLogger(__name__)
 
@@ -22,14 +22,8 @@ class Command(BaseCommand):
 
         interval = max(0.1, options["poll_interval"])
         self.stdout.write("OMS2 people outbox worker started")
-        while True:
-            try:
-                count = dispatch_outbox_once()
-                if not count:
-                    time.sleep(interval)
-            except KeyboardInterrupt:
-                self.stdout.write("OMS2 people outbox worker stopped")
-                return
-            except Exception:
-                logger.exception("OMS2 people outbox loop failed")
-                time.sleep(interval)
+        try:
+            run_outbox_worker(interval)
+        except KeyboardInterrupt:
+            pass
+        self.stdout.write("OMS2 people outbox worker stopped")

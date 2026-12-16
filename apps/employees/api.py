@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 from functools import wraps
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from django.contrib.gis.geos import Point
 from django.db import IntegrityError, transaction
@@ -17,6 +17,7 @@ from django.views.decorators.csrf import csrf_exempt
 from apps.employees.auth import (
     READ_ROLES,
     authorize,
+    authorize_booking_state_service,
     authorize_performer,
     authorize_registration_service,
 )
@@ -45,7 +46,9 @@ from apps.employees.models import (
     PersonIdentifier,
     PersonMerge,
     PersonNameHistory,
+    RatingEventInbox,
 )
+from apps.employees.rating import enqueue_recalc_queue
 from apps.employees.privacy import (
     decrypt_value,
     encrypt_value,
@@ -1875,6 +1878,122 @@ def change_legal_name(request: HttpRequest, person_id: int) -> JsonResponse:
         }, 200)
 
     return _idempotent(request, f"person:{person_id}:legal-name-change", payload, operation)
+
+
+def _target_rating(value) -> Decimal:
+    if isinstance(value, bool) or value is None or not isinstance(value, (int, float, str)):
+        raise ApiProblem(422, "invalid_target_rating", "target_rating must be 4.00 or 2.00")
+    try:
+        target = Decimal(str(value))
+    except Exception as exc:
+        raise ApiProblem(422, "invalid_target_rating", "target_rating must be 4.00 or 2.00") from exc
+    if not target.is_finite() or target not in (Decimal("4.00"), Decimal("2.00")):
+        raise ApiProblem(422, "invalid_target_rating", "target_rating must be 4.00 or 2.00")
+    return target.quantize(Decimal("0.01"))
+
+
+@api_endpoint
+def performer_rating_unblock(request: HttpRequest, person_id: int) -> JsonResponse:
+    principal, error = authorize(request, administrator=True)
+    if error:
+        return error
+    if request.method != "POST":
+        return _error(405, "method_not_allowed", "Only POST is supported")
+    payload = _body(request)
+    target = _target_rating(payload.get("target_rating"))
+    reason = _required_string(payload, "reason", 255)
+    target_text = format(target, ".2f")
+
+    with transaction.atomic():
+        try:
+            person = Person.objects.select_for_update().get(pk=person_id)
+        except Person.DoesNotExist as exc:
+            raise ApiProblem(404, "performer_profile_not_found", "Performer profile was not found") from exc
+        person = resolve_canonical_person(person)
+        profile = PerformerProfile.objects.select_for_update().filter(person=person).first()
+        if profile is None:
+            raise ApiProblem(404, "performer_profile_not_found", "Performer profile was not found")
+
+        pending = (
+            RatingEventInbox.objects.select_for_update()
+            .filter(
+                person_id=person.pk,
+                event_type="manual_unblock",
+                status=RatingEventInbox.STATUS_RECEIVED,
+                applied_at__isnull=True,
+            )
+            .order_by("inbox_id")
+            .first()
+        )
+        now = django_timezone.now()
+        payload_data = {
+            "target_rating": target_text,
+            "reason": reason,
+            "requested_by_user_id": principal.get("user_id"),
+            "source": "performer-rating-unblock",
+        }
+        if pending is not None:
+            existing_payload = pending.payload if isinstance(pending.payload, dict) else {}
+            if existing_payload.get("target_rating") == target_text and existing_payload.get("reason") == reason:
+                return JsonResponse(
+                    {"person_id": str(person.pk), "target_rating": float(target), "status": "pending"},
+                    status=202,
+                    json_dumps_params={"ensure_ascii": False},
+                )
+            # Before the daily recalculation there is only one pending unblock
+            # per person: a new request replaces the pending target/reason so
+            # two unblocks never race inside the same recalculation batch.
+            pending.occurred_at = now
+            pending.received_at = now
+            pending.payload = payload_data
+            pending.save(update_fields=("occurred_at", "received_at", "payload"))
+            enqueue_recalc_queue(person.pk, now, now)
+        else:
+            event_id = uuid4()
+            RatingEventInbox.objects.create(
+                event_id=event_id,
+                source_event_id=event_id,
+                person_id=person.pk,
+                event_type="manual_unblock",
+                reason="manual_unblock",
+                occurred_at=now,
+                payload=payload_data,
+                status=RatingEventInbox.STATUS_RECEIVED,
+                attempts=0,
+            )
+            enqueue_recalc_queue(person.pk, now, now)
+    return JsonResponse(
+        {"person_id": str(person.pk), "target_rating": float(target), "status": "pending"},
+        status=202,
+        json_dumps_params={"ensure_ascii": False},
+    )
+
+
+@api_endpoint
+def internal_performer_booking_state(request: HttpRequest, person_id: int) -> JsonResponse:
+    _, error = authorize_booking_state_service(request)
+    if error:
+        return error
+    if request.method != "GET":
+        return _error(405, "method_not_allowed", "Only GET is supported")
+    try:
+        person = Person.objects.get(pk=person_id)
+    except Person.DoesNotExist as exc:
+        raise ApiProblem(404, "person_not_found", "Person was not found") from exc
+    person = resolve_canonical_person(person)
+    profile = PerformerProfile.objects.filter(person=person).first()
+    if profile is None:
+        raise ApiProblem(404, "performer_profile_not_found", "Performer profile was not found")
+    return JsonResponse(
+        {
+            "person_id": str(person.pk),
+            "rating": float(profile.rating),
+            "booking_blocked": profile.booking_blocked,
+            "block_reason": profile.block_reason,
+            "rating_updated_at": _iso(profile.rating_updated_at),
+        },
+        json_dumps_params={"ensure_ascii": False},
+    )
 
 
 @api_endpoint

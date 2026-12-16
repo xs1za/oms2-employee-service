@@ -1,8 +1,10 @@
 from decimal import Decimal
+import uuid
 
 from django.contrib.gis.db import models as geomodels
 from django.db import models
 from django.db.models import Q
+from django.utils import timezone
 
 
 class Address(models.Model):
@@ -325,12 +327,14 @@ class OperationsEventInbox(models.Model):
     OUTCOME_IGNORED = "ignored"
     OUTCOME_PERSON_NOT_FOUND = "person_not_found"
     OUTCOME_INVALID = "invalid"
+    OUTCOME_FAILED = "failed"
     OUTCOME_CHOICES = (
         (OUTCOME_APPLIED, "Применено"),
         (OUTCOME_DUPLICATE, "Дубликат"),
         (OUTCOME_IGNORED, "Проигнорировано"),
         (OUTCOME_PERSON_NOT_FOUND, "Персона не найдена"),
         (OUTCOME_INVALID, "Некорректное"),
+        (OUTCOME_FAILED, "Ошибка"),
     )
 
     event_id = models.UUIDField(unique=True)
@@ -491,12 +495,111 @@ class PersonMerge(models.Model):
         constraints = [models.CheckConstraint(check=~Q(duplicate_person=models.F("canonical_person")), name="person_merge_not_self_ck")]
 
 
+class RatingEventInbox(models.Model):
+    STATUS_RECEIVED = "received"
+    STATUS_PROCESSED = "processed"
+    STATUS_IGNORED = "ignored"
+    STATUS_INVALID = "invalid"
+    STATUS_FAILED = "failed"
+    STATUS_CHOICES = (
+        (STATUS_RECEIVED, "Принято"),
+        (STATUS_PROCESSED, "Обработано"),
+        (STATUS_IGNORED, "Проигнорировано"),
+        (STATUS_INVALID, "Некорректное"),
+        (STATUS_FAILED, "Ошибка"),
+    )
+
+    inbox_id = models.BigAutoField(primary_key=True)
+    event_id = models.UUIDField(unique=True)
+    source_event_id = models.UUIDField(unique=True)
+    person_id = models.BigIntegerField(null=True, blank=True, db_index=True)
+    event_type = models.CharField(max_length=100)
+    reason = models.CharField(max_length=32, null=True, blank=True)
+    assignment_id = models.UUIDField(null=True, blank=True)
+    shift_id = models.UUIDField(null=True, blank=True)
+    occurred_at = models.DateTimeField(null=True, blank=True)
+    received_at = models.DateTimeField(default=timezone.now)
+    payload = models.JSONField()
+    status = models.CharField(max_length=16, choices=STATUS_CHOICES, default=STATUS_RECEIVED)
+    attempts = models.IntegerField(default=0)
+    last_error = models.TextField(null=True, blank=True)
+    applied_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "rating_event_inbox"
+        ordering = ("received_at", "inbox_id")
+        indexes = [
+            models.Index(fields=("person_id", "status", "applied_at"), name="rating_inbox_person_status_idx"),
+            models.Index(fields=("status", "received_at"), name="rating_inbox_status_idx"),
+        ]
+
+
+class RatingRecalcQueue(models.Model):
+    person_id = models.BigIntegerField(primary_key=True)
+    first_event_at = models.DateTimeField()
+    last_event_at = models.DateTimeField()
+    attempts = models.IntegerField(default=0)
+    last_error = models.TextField(null=True, blank=True)
+    updated_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        db_table = "rating_recalc_queue"
+        ordering = ("first_event_at", "person_id")
+
+
+class PerformerRatingEvent(models.Model):
+    REASON_COMPLETED = "completed"
+    REASON_LATE_CANCEL = "late_cancel"
+    REASON_NO_SHOW = "no_show"
+    REASON_MANUAL_ADJUSTMENT = "manual_adjustment"
+    REASON_MANUAL_UNBLOCK = "manual_unblock"
+    REASON_CHOICES = (
+        (REASON_COMPLETED, "Завершённая смена"),
+        (REASON_LATE_CANCEL, "Поздняя отмена"),
+        (REASON_NO_SHOW, "Неявка"),
+        (REASON_MANUAL_ADJUSTMENT, "Ручная корректировка"),
+        (REASON_MANUAL_UNBLOCK, "Ручная разблокировка"),
+    )
+    TARGET_COMPLETED = "completed"
+    TARGET_NO_SHOW = "no_show"
+    TARGET_NONE = "none"
+    TARGET_CHOICES = (
+        (TARGET_COMPLETED, "Завершённая смена"),
+        (TARGET_NO_SHOW, "Неявка"),
+        (TARGET_NONE, "Без влияния"),
+    )
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    person_id = models.BigIntegerField(db_index=True)
+    source_event_id = models.UUIDField(unique=True)
+    reason = models.CharField(max_length=32, choices=REASON_CHOICES)
+    target_reason = models.CharField(max_length=16, choices=TARGET_CHOICES, null=True, blank=True)
+    nominal_delta = models.DecimalField(max_digits=5, decimal_places=2)
+    applied_delta = models.DecimalField(max_digits=5, decimal_places=2)
+    rating_before = models.DecimalField(max_digits=5, decimal_places=2)
+    rating_after = models.DecimalField(max_digits=5, decimal_places=2)
+    assignment_id = models.UUIDField(null=True, blank=True, db_index=True)
+    shift_id = models.UUIDField(null=True, blank=True)
+    occurred_at = models.DateTimeField()
+    applied_at = models.DateTimeField()
+    correction_of_event_id = models.UUIDField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "performer_rating_events"
+        ordering = ("occurred_at", "created_at")
+        indexes = [
+            models.Index(fields=("person_id", "occurred_at"), name="rating_evt_person_occ_idx"),
+            models.Index(fields=("assignment_id", "reason"), name="rating_evt_assign_reason_idx"),
+        ]
+
+
 class IntegrationOutbox(models.Model):
     event_id = models.UUIDField(unique=True)
     topic = models.CharField(max_length=120)
     event_type = models.CharField(max_length=120)
     aggregate_type = models.CharField(max_length=32, default="person")
-    aggregate_id = models.CharField(max_length=32)
+    aggregate_id = models.CharField(max_length=64)
     aggregate_version = models.BigIntegerField()
     payload = models.JSONField()
     created_at = models.DateTimeField(auto_now_add=True)

@@ -16,6 +16,7 @@ from apps.employees import auth
 from apps.employees.auth import (
     READ_ROLES,
     authorize,
+    authorize_booking_state_service,
     authorize_performer,
     authorize_registration_service,
     verified_principal,
@@ -329,6 +330,56 @@ class LocalJwtValidationTest(SimpleTestCase):
         wrong_audience_service.pop("uid")
         token = jwt.encode(wrong_audience_service, self.private_pem, algorithm="RS256", headers={"kid": "kid-1"})
         principal, error = authorize_registration_service(self.request(token))
+        self.assertIsNone(principal)
+        self.assertEqual(error.status_code, 401)
+        self.assertEqual(self.error_code(error), "invalid_token")
+
+    def test_booking_state_service_token_validation_is_local_and_strict(self):
+        self.warm_cache()
+        self.download_mock.reset_mock()
+        claims = self.claims(
+            typ="service",
+            sub="OMS5",
+            aud="OMS5",
+            scopes=["employees:blocking:read"],
+            roles=[],
+        )
+        claims.pop("uid")
+        token = jwt.encode(claims, self.private_pem, algorithm="RS256", headers={"kid": "kid-1"})
+        with patch("apps.employees.auth.urlopen") as urlopen_mock:
+            principal, error = authorize_booking_state_service(self.request(token))
+        self.assertIsNone(error)
+        self.assertEqual(principal["subject"], "OMS5")
+        self.assertEqual(principal["audience"], "OMS5")
+        urlopen_mock.assert_not_called()
+        self.assertEqual(self.download_mock.call_count, 0)
+
+        user_token = self.token(aud="OMS5", typ="user", roles=["administrator"])
+        principal, error = authorize_booking_state_service(self.request(user_token))
+        self.assertIsNone(principal)
+        self.assertEqual(error.status_code, 403)
+        self.assertEqual(self.error_code(error), "scope_required")
+
+        wrong_sub = self.claims(typ="service", sub="OMS2", aud="OMS5", scopes=["employees:blocking:read"], roles=[])
+        wrong_sub.pop("uid")
+        token = jwt.encode(wrong_sub, self.private_pem, algorithm="RS256", headers={"kid": "kid-1"})
+        principal, error = authorize_booking_state_service(self.request(token))
+        self.assertIsNone(principal)
+        self.assertEqual(error.status_code, 403)
+        self.assertEqual(self.error_code(error), "scope_required")
+
+        missing_scope = self.claims(typ="service", sub="OMS5", aud="OMS5", scopes=["employees"], roles=[])
+        missing_scope.pop("uid")
+        token = jwt.encode(missing_scope, self.private_pem, algorithm="RS256", headers={"kid": "kid-1"})
+        principal, error = authorize_booking_state_service(self.request(token))
+        self.assertIsNone(principal)
+        self.assertEqual(error.status_code, 403)
+        self.assertEqual(self.error_code(error), "scope_required")
+
+        wrong_audience = self.claims(typ="service", sub="OMS5", aud="oms-api", scopes=["employees:blocking:read"], roles=[])
+        wrong_audience.pop("uid")
+        token = jwt.encode(wrong_audience, self.private_pem, algorithm="RS256", headers={"kid": "kid-1"})
+        principal, error = authorize_booking_state_service(self.request(token))
         self.assertIsNone(principal)
         self.assertEqual(error.status_code, 401)
         self.assertEqual(self.error_code(error), "invalid_token")

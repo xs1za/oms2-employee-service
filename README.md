@@ -19,7 +19,9 @@ Django admin доступен через Gateway: `http://ops.oms.test/oms2/admi
 Основные маршруты:
 
 - GET /health, GET /health/live и GET /health/ready; те же пути со слэшем на конце отвечают без редиректа
-- GET /metrics — Prometheus text exposition счётчиков `oms2_performer_registration_total` и `oms2_performer_self_service_request_total` без персональных данных
+- GET /metrics — Prometheus text exposition счётчиков/gauges OMS2, включая рейтинговые `oms2_rating_*`, без персональных данных
+- POST /api/v1/people/{personId}/performer-rating/unblock — ручная разблокировка администратором (`target_rating` 4.00 или 2.00, `reason` 1..255) возвращает `202 pending` и применяется ближайшим ежедневным пересчётом; повтор с тем же телом до пересчёта — no-op, запрос с другим телом заменяет единственный pending-слот
+- GET /api/v1/internal/people/{personId}/booking-state — внутренний service-only маршрут OMS5: service JWT OMS1 с `typ=service`, `sub=OMS5`, `aud=OMS5` и scope `employees:blocking:read`; пользовательские JWT отклоняются
 - POST /api/v1/people
 - POST /api/v1/people/registration — внутренняя регистрация персоны от OMS1 по service JWT (scope `employees:register`, `aud=OMS2`) с обязательным `Idempotency-Key`
 - GET /api/v1/me/performer-profile — self-service профиль исполнителя с рейтингом и `booking_eligibility`
@@ -45,7 +47,11 @@ OMS2 публикует события из transactional outbox после comm
 
 Envelope содержит event_id, schema_version и aggregate_version. Kafka key равен person_id. Доставка может повторяться.
 
-OMS2 читает operations.performer.v1 в consumer group oms2.operations.performer. События operations.shift.assigned и operations.shift.completed обновляют shift facts и performer funnel statistics.
+OMS2 читает operations.performer.v1 в consumer group oms2.operations.performer. События operations.shift.assigned и operations.shift.completed обновляют shift facts и performer funnel statistics. Ошибки обработки ограничены `OPERATIONS_CONSUMER_MAX_ATTEMPTS` (по умолчанию 5), после исчерпания событие фиксируется в `OperationsEventInbox` со статусом `failed`, offset коммитится после фиксации; партиция не блокируется бесконечно.
+
+Рейтинг читает operations.shift.v1 в отдельной consumer group oms2.rating. События `operations.shift.completed`, `operations.shift.assignment_cancelled` (только `cancelled_by=performer`, `late_cancellation=true`), `operations.shift.no_show` и `operations.shift.outcome_corrected` пишутся в `rating_event_inbox` и, при рейтинговом движении, ставят персону в `rating_recalc_queue`. Рейтинг и `booking_blocked` в консьюмере не меняются. `operations.shift.absence_pending_review` фиксируется со статусом `ignored`. Повтор `event_id`/`source_event_id` — no-op; невалидные события получают статус `invalid`/`failed` без остановки партиции.
+
+Ежедневный пересчёт запускается в 03:00 UTC командой `recalculate_performer_ratings` через CronJob `k8s/cronjob-rating-recalc.yaml` (`concurrencyPolicy: Forbid`, `startingDeadlineSeconds: 3600`, `backoffLimit: 1`). Command берёт PostgreSQL advisory lock, фиксирует `cutoff_at = now()` и обрабатывает только персон с необработанными inbox-событиями `received_at <= cutoff_at`, пачками по `RATING_RECALC_BATCH_SIZE`. После применения правил `completed +0.20`, `late_cancel -1.00`, `no_show -2.00`, `manual_adjustment` и `manual_unblock` обновляются профиль и `performer_rating_events`, через outbox публикуются `people.performer.rating_applied.v1` в `people.performer.rating.v1` (key `assignment_id`) и `people.performer_profile.changed` в `people.performer.v1` один раз на персону. При достижении 0.00 профиль блокируется до ручной разблокировки. Ошибка одной персоны откатывает только её транзакцию и увеличивает `attempts`/`last_error`; по SIGTERM command завершает текущую персону и не начинает новую.
 
 Запускайте workers в отдельных терминалах при проверке Kafka-интеграции:
 
@@ -56,6 +62,18 @@ python manage.py publish_people_outbox
 ```powershell
 python manage.py consume_operations_performer
 ```
+
+```powershell
+python manage.py consume_performer_rating
+```
+
+```powershell
+python manage.py recalculate_performer_ratings
+```
+
+В Kind применяются дополнительные манифесты `k8s/rating-consumer.yaml` и `k8s/cronjob-rating-recalc.yaml`. Настройки ConfigMap: `RATING_RECALC_BATCH_SIZE=100`, `RATING_INBOX_MAX_ATTEMPTS=5`, `RATING_RECALC_LOCK_KEY=2026120703`, `OPERATIONS_CONSUMER_MAX_ATTEMPTS=5`, `OMS5_SERVICE_JWT_AUDIENCE=OMS5`. Нулевые и отрицательные значения этих настроек не дают приложению стартовать.
+
+Метрики рейтинга: `oms2_rating_inbox_total{event_type,result}`, `oms2_rating_queue_size`, `oms2_rating_recalc_run_total{status}`, `oms2_rating_recalc_persons_total`, `oms2_rating_recalc_events_total{reason}`, `oms2_rating_recalc_failed_persons`, `oms2_rating_unprocessed_oldest_age_seconds`. Алерты: возраст старейшего необработанного события больше 26 часов (`oms2_rating_unprocessed_oldest_age_seconds > 93600`), есть failed-персоны (`oms2_rating_recalc_failed_persons > 0`) или failed/invalid-события (`increase(oms2_rating_inbox_total{result=~"failed|invalid"}[5m]) > 0`), запуск пересчёта не успешен (`increase(oms2_rating_recalc_run_total{status="failed"}[1h]) > 0`), очередь растёт (`oms2_rating_queue_size`). В логах есть `event_id`, `person_id`, `reason`, `result`; payload с контактами не логируется.
 
 ## Локальный запуск
 
